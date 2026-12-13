@@ -19,7 +19,7 @@ public static class McpTools
         RegexOptions.Singleline | RegexOptions.IgnoreCase);
 
     static readonly Regex ArgRegex = new(
-        @"<arg\s+key=[""'](?<key>[^""']+)[""']\s*>(?<val>.*?)</arg>",
+        @"<arg\s+key=[""'](?<key>[^""']+)[""'](?:\s+value=[""'](?<attrVal>[^""']*)[""']\s*/?>|\s*>(?<val>.*?)</arg>)",
         RegexOptions.Singleline | RegexOptions.IgnoreCase);
 
     public static bool HasMcpCalls(string text) => McpCallRegex.IsMatch(text);
@@ -38,12 +38,14 @@ public static class McpTools
             var tool = match.Groups["tool"].Value.Trim();
             var body = match.Groups["body"].Value;
 
-            var args = new Dictionary<string, JsonElement>();
+            var args = new Dictionary<string, string>();
             foreach (Match am in ArgRegex.Matches(body))
             {
                 var key = am.Groups["key"].Value.Trim();
-                var val = am.Groups["val"].Value.Trim();
-                args[key] = JsonSerializer.SerializeToElement(val);
+                var val = am.Groups["attrVal"].Success
+                    ? am.Groups["attrVal"].Value.Trim()
+                    : am.Groups["val"].Value.Trim();
+                args[key] = val;
             }
 
             var fullName = $"mcp:{server}:{tool}";
@@ -70,8 +72,7 @@ public static class McpTools
                     writer.WriteStartObject();
                     foreach (var (k, v) in args)
                     {
-                        writer.WritePropertyName(k);
-                        v.WriteTo(writer);
+                        writer.WriteString(k, v);
                     }
                     writer.WriteEndObject();
                 }

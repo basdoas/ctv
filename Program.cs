@@ -13,18 +13,6 @@ if (Console.IsInputRedirected || Console.IsOutputRedirected)
 
 var cfg = ConfigStore.Load();
 
-// --agent <name> CLI argument
-var cliArgs = Environment.GetCommandLineArgs();
-for (int i = 0; i < cliArgs.Length - 1; i++)
-{
-    if (cliArgs[i] == "--agent")
-    {
-        cfg.ActiveAgent = cliArgs[i + 1];
-        ConfigStore.Save(cfg);
-        break;
-    }
-}
-
 var history = new List<ChatMessage>();
 try
 {
@@ -359,9 +347,8 @@ async Task Send(string text)
         history.Add(new ChatMessage("assistant", fullAnswer));
 
         Sessions.Save("current", history);
-                Todos.Save("current");
-                Questions.Save("current");
         Todos.Save("current");
+        Questions.Save("current");
         CodeBlocks.Parse(fullAnswer);
 
         // ── questions the AI wants answered ─────────────────────────────
@@ -427,8 +414,6 @@ async Task Send(string text)
         VibeScreen.AddMessage(toolMsg, cfg);
 
         Sessions.Save("current", history);
-                Todos.Save("current");
-                Questions.Save("current");
         Todos.Save("current");
         Questions.Save("current");
 

@@ -33,7 +33,23 @@ public static class Extensions
             {
                 var json = File.ReadAllText(file);
                 var manifest = JsonSerializer.Deserialize(json, ConfigJson.Default.ExtensionManifest);
-                if (manifest is not null) list.Add(manifest);
+                if (manifest is not null && (manifest.Commands.Count > 0 || !string.IsNullOrEmpty(manifest.Name)))
+                {
+                    list.Add(manifest);
+                    continue;
+                }
+
+                // Also support standalone ExtensionCommand files (saved by MarketplaceManager)
+                var singleCmd = JsonSerializer.Deserialize(json, ConfigJson.Default.ExtensionCommand);
+                if (singleCmd is not null && !string.IsNullOrEmpty(singleCmd.Name))
+                {
+                    list.Add(new ExtensionManifest
+                    {
+                        Name = singleCmd.Name,
+                        Description = singleCmd.Description,
+                        Commands = new List<ExtensionCommand> { singleCmd }
+                    });
+                }
             }
             catch { /* skip bad extensions */ }
         }

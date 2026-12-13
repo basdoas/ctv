@@ -83,6 +83,7 @@ public static class MarketplaceManager
                     CreateNoWindow = true,
                 };
                 var proc = Process.Start(psi);
+                if (proc is null) return false;
                 proc.WaitForExit(30000);
                 if (proc.ExitCode != 0) return false;
             }

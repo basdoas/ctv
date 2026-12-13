@@ -34,8 +34,16 @@ public sealed class McpClient : IDisposable
         };
         foreach (var arg in server.Args)
             psi.ArgumentList.Add(arg);
+        foreach (var (k, v) in server.Env)
+            psi.Environment[k] = v;
 
-        SendNotification("initialized");
+        _proc = Process.Start(psi)
+            ?? throw new InvalidOperationException($"Failed to start MCP server '{server.Name}' ({server.Command}).");
+        _stdin = _proc.StandardInput;
+        _stdout = _proc.StandardOutput;
+
+        SendRequest("initialize", "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ctv\",\"version\":\"1.0.0\"}}");
+        SendNotification("notifications/initialized");
 
         var listTools = SendRequest("tools/list", "{}");
         if (listTools.TryGetProperty("tools", out var toolsEl))
@@ -64,10 +72,14 @@ public sealed class McpClient : IDisposable
         {
             var respLine = _stdout.ReadLine();
             if (respLine is null) throw new InvalidOperationException("MCP server closed stdout.");
-            var doc = JsonDocument.Parse(respLine);
+            using var doc = JsonDocument.Parse(respLine);
             var root = doc.RootElement;
             if (root.TryGetProperty("id", out var rid) && rid.GetInt32() == id)
-                return root.GetProperty("result");
+            {
+                if (root.TryGetProperty("error", out var err))
+                    throw new InvalidOperationException($"MCP error: {err}");
+                return root.GetProperty("result").Clone();
+            }
         }
     }
 

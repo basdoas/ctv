@@ -20,8 +20,8 @@ public static class ChatCompressor
         int currentTokens = Tokenizer.EstimateHistory(history);
         if (currentTokens <= maxTokens) return history;
 
-        // Keep system + first user message + last N messages, summarize the middle
-        var keepHead = 2;  // system + first user
+        // Keep first user message + last N messages, summarize the middle
+        var keepHead = 1;  // first user message (system prompt is passed separately)
         var keepTail = 3;  // last 3 messages
         var middle = history.Skip(keepHead).Take(history.Count - keepHead - keepTail).ToList();
 
@@ -50,8 +50,8 @@ public static class ChatCompressor
         var compressed = new List<ChatMessage>();
         // Keep head
         foreach (var m in history.Take(keepHead)) compressed.Add(m);
-        // Insert compressed summary as a system message
-        compressed.Add(new ChatMessage("system", summary.ToString()));
+        // Insert compressed summary as a user context message (compatible with all providers)
+        compressed.Add(new ChatMessage("user", summary.ToString()));
         // Keep tail
         foreach (var m in history.Skip(history.Count - keepTail)) compressed.Add(m);
 

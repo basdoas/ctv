@@ -21,7 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="ctv.csproj" />
+    <ProjectReference Include="..\ctv.csproj" />
   </ItemGroup>
 
 </Project>

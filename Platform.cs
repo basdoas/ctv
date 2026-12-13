@@ -121,6 +121,7 @@ public static class Platform
                     CreateNoWindow = true,
                 };
                 var proc = Process.Start(psi);
+                if (proc is null) return false;
                 proc.WaitForExit(2000);
                 return proc.ExitCode == 0;
             }
@@ -132,19 +133,19 @@ public static class Platform
             {
                 try
                 {
-                    var parts = cmd.Split(' ');
+                    var parts = cmd.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                     var psi = new ProcessStartInfo
                     {
                         FileName = parts[0],
-                        ArgumentList = { string.Join(' ', parts.Skip(1)) },
                         UseShellExecute = false,
                         RedirectStandardInput = true,
                         CreateNoWindow = true,
                     };
+                    foreach (var arg in parts.Skip(1))
+                        psi.ArgumentList.Add(arg);
                     var proc = Process.Start(psi);
                     if (proc is null) continue;
-                    if (proc.StandardInput is null) continue;
-                    using (var sw = proc.StandardInput!)
+                    using (var sw = proc.StandardInput)
                     {
                         sw.Write(text);
                     }

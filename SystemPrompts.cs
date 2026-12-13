@@ -66,6 +66,9 @@ file content here
 <new>replacement text</new>
 </edit_file>
 
+5. Save a persistent memory across sessions:
+<remember>fact or preference to remember</remember>
+
 RULES:
 - When asked to perform an action on the machine, output the appropriate tool tag.
 - NEVER pretend an action succeeded before you receive the tool execution result from the system.

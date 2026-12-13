@@ -113,6 +113,8 @@ public static class Commands
                         break;
                     }
                     Sessions.Save(arg, history);
+                    Todos.Save(arg);
+                    Questions.Save(arg);
                     AnsiConsole.MarkupLine($"[green]Saved session '{Markup.Escape(arg)}' ({history.Count} messages).[/]");
                     break;
                 }
@@ -248,8 +250,11 @@ public static class Commands
 
                     if (!modal.Cancelled && modal.Result.Length > 0)
                     {
-                        // Copy result to clipboard is not available; show it in transcript instead
-                        AnsiConsole.MarkupLine($"[green]Artifact {modal.SelectedIndex + 1} selected ({modal.Result.Length} chars).[/]");
+                        bool copied = Platform.SetClipboard(modal.Result);
+                        if (copied)
+                            AnsiConsole.MarkupLine($"[green]Artifact {modal.SelectedIndex + 1} copied to clipboard ({modal.Result.Length} chars).[/]");
+                        else
+                            AnsiConsole.MarkupLine($"[yellow]Artifact {modal.SelectedIndex + 1} selected ({modal.Result.Length} chars), but clipboard tool is unavailable.[/]");
                     }
                     break;
                 }
@@ -281,7 +286,8 @@ public static class Commands
                             break;
                         }
                         var ok = MarketplaceManager.Add(addParts[0], addParts[1]);
-                        AnsiConsole.MarkupLine(ok ? $"[green]Marketplace '{parts[0]}' added.[/]" : $"[red]Failed to add marketplace '{parts[0]}'.[/]");
+                        var mpName = Markup.Escape(addParts[0]);
+                        AnsiConsole.MarkupLine(ok ? $"[green]Marketplace '{mpName}' added.[/]" : $"[red]Failed to add marketplace '{mpName}'.[/]");
                     }
                     else if (sub == "list")
                     {
@@ -319,7 +325,9 @@ public static class Commands
                             break;
                         }
                         var ok = MarketplaceManager.Install(installParts[0], installParts[1], cfg);
-                        AnsiConsole.MarkupLine(ok ? $"[green]Plugin '{parts[0]}' installed from '{parts[1]}'.[/]" : $"[red]Failed to install '{parts[0]}'.[/]");
+                        var pluginName = Markup.Escape(installParts[0]);
+                        var mpName = Markup.Escape(installParts[1]);
+                        AnsiConsole.MarkupLine(ok ? $"[green]Plugin '{pluginName}' installed from '{mpName}'.[/]" : $"[red]Failed to install '{pluginName}' from '{mpName}'.[/]");
                     }
                     else if (sub == "remove")
                     {
@@ -338,6 +346,17 @@ public static class Commands
                 {
                     AnsiConsole.Markup(egg);
                     if (!egg.EndsWith('\n')) AnsiConsole.WriteLine();
+                    break;
+                }
+                var extName = cmd.TrimStart('/');
+                var extCmd = Extensions.GetAllCommands()
+                    .FirstOrDefault(c => string.Equals(c.Name, extName, StringComparison.OrdinalIgnoreCase));
+                if (extCmd is not null && !string.IsNullOrWhiteSpace(extCmd.ShellCommand))
+                {
+                    var fullShell = string.IsNullOrWhiteSpace(arg) ? extCmd.ShellCommand : $"{extCmd.ShellCommand} {arg}";
+                    var (allowed, exitCode, output) = ToolRunner.ExecuteCommandAsync(fullShell, cfg, CancellationToken.None).GetAwaiter().GetResult();
+                    if (allowed)
+                        AnsiConsole.MarkupLine($"[dim]Extension '{Markup.Escape(extCmd.Name)}' exited with code {exitCode}.[/]");
                     break;
                 }
                 AnsiConsole.MarkupLine($"[yellow]Unknown command[/] {Markup.Escape(cmd)} - try /help");

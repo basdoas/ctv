@@ -203,9 +203,14 @@ sealed class GeminiProvider(ProviderConfig p) : IChatProvider
             Content = Providers.Json(w =>
             {
                 w.WriteStartObject();
-                if (p.Temperature.HasValue) w.WriteNumber("temperature", p.Temperature.Value);
-                if (p.TopP.HasValue) w.WriteNumber("top_p", p.TopP.Value);
-                if (p.MaxTokens.HasValue) w.WriteNumber("max_output_tokens", p.MaxTokens.Value);
+                if (p.Temperature.HasValue || p.TopP.HasValue || p.MaxTokens.HasValue)
+                {
+                    w.WriteStartObject("generationConfig");
+                    if (p.Temperature.HasValue) w.WriteNumber("temperature", p.Temperature.Value);
+                    if (p.TopP.HasValue) w.WriteNumber("topP", p.TopP.Value);
+                    if (p.MaxTokens.HasValue) w.WriteNumber("maxOutputTokens", p.MaxTokens.Value);
+                    w.WriteEndObject();
+                }
                 w.WriteStartObject("systemInstruction");
                 w.WriteStartArray("parts");
                 w.WriteStartObject(); w.WriteString("text", system); w.WriteEndObject();

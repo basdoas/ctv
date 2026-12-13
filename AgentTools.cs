@@ -33,6 +33,9 @@ public static class AgentTools
             if (string.IsNullOrEmpty(fullPath))
             {
                 results.Add(("write", rawPath, false));
+                sb.AppendLine($"[Tool Result: write_file path=\"{rawPath}\"]");
+                sb.AppendLine("Error: Invalid path.");
+                sb.AppendLine();
                 continue;
             }
 
@@ -42,6 +45,9 @@ public static class AgentTools
                 SafetyPolicies.Audit("file:write", $"BLOCKED path traversal: {rawPath} -> {fullPath}", false);
                 AnsiConsole.MarkupLine($"[red]Blocked write:[/] {pathReason}");
                 results.Add(("write", rawPath, false));
+                sb.AppendLine($"[Tool Result: write_file path=\"{rawPath}\"]");
+                sb.AppendLine($"Error: {pathReason}");
+                sb.AppendLine();
                 continue;
             }
 
@@ -53,6 +59,9 @@ public static class AgentTools
             if (outcome == PermissionOutcome.Deny)
             {
                 results.Add(("write", rawPath, false));
+                sb.AppendLine($"[Tool Result: write_file path=\"{rawPath}\"]");
+                sb.AppendLine("Permission denied by user.");
+                sb.AppendLine();
                 continue;
             }
 
@@ -67,11 +76,17 @@ public static class AgentTools
                 await File.WriteAllTextAsync(fullPath, content, ct);
                 AnsiConsole.MarkupLine($"[green]✓ Created/Updated file:[/] [bold]{Markup.Escape(fullPath)}[/]");
                 results.Add(("write", fullPath, true));
+                sb.AppendLine($"[Tool Result: write_file path=\"{rawPath}\"]");
+                sb.AppendLine($"Wrote {content.Length} chars to {fullPath}.");
+                sb.AppendLine();
             }
             catch (Exception ex)
             {
                 AnsiConsole.MarkupLine($"[red]Error writing file:[/] {Markup.Escape(ex.Message)}");
                 results.Add(("write", rawPath, false));
+                sb.AppendLine($"[Tool Result: write_file path=\"{rawPath}\"]");
+                sb.AppendLine($"Error: {ex.Message}");
+                sb.AppendLine();
             }
         }
 
@@ -182,6 +197,26 @@ public static class AgentTools
         {
             var rawPath = match.Groups["path"].Value.Trim();
             var fullPath = PathResolver.Resolve(rawPath);
+            if (string.IsNullOrEmpty(fullPath))
+            {
+                results.Add(("read", rawPath, false));
+                sb.AppendLine($"[Tool Result: read_file path=\"{rawPath}\"]");
+                sb.AppendLine("Error: Invalid path.");
+                sb.AppendLine();
+                continue;
+            }
+
+            var (pathSafe, _, pathReason) = SafetyPolicies.CheckFilePath(fullPath, cfg);
+            if (!pathSafe)
+            {
+                SafetyPolicies.Audit("file:read", $"BLOCKED path traversal: {rawPath} -> {fullPath}", false);
+                AnsiConsole.MarkupLine($"[red]Blocked read:[/] {pathReason}");
+                results.Add(("read", rawPath, false));
+                sb.AppendLine($"[Tool Result: read_file path=\"{rawPath}\"]");
+                sb.AppendLine($"Error: {pathReason}");
+                sb.AppendLine();
+                continue;
+            }
 
             var outcome = SafetyGate.RequestApproval(
                 SafetyGate.FileReadKey,
@@ -191,6 +226,9 @@ public static class AgentTools
             if (outcome == PermissionOutcome.Deny)
             {
                 results.Add(("read", rawPath, false));
+                sb.AppendLine($"[Tool Result: read_file path=\"{rawPath}\"]");
+                sb.AppendLine("Permission denied by user.");
+                sb.AppendLine();
                 continue;
             }
 
@@ -199,6 +237,9 @@ public static class AgentTools
                 if (!File.Exists(fullPath))
                 {
                     results.Add(("read", rawPath, false));
+                    sb.AppendLine($"[Tool Result: read_file path=\"{rawPath}\"]");
+                    sb.AppendLine("Error: File not found.");
+                    sb.AppendLine();
                     continue;
                 }
 
@@ -219,6 +260,9 @@ public static class AgentTools
             {
                 AnsiConsole.MarkupLine($"[red]Error reading file:[/] {Markup.Escape(ex.Message)}");
                 results.Add(("read", rawPath, false));
+                sb.AppendLine($"[Tool Result: read_file path=\"{rawPath}\"]");
+                sb.AppendLine($"Error: {ex.Message}");
+                sb.AppendLine();
             }
         }
 
@@ -302,9 +346,9 @@ public static class AgentTools
             var summary = new StringBuilder();
             summary.AppendLine("[Tool Result: summary]");
             if (okCount > 0)
-                summary.AppendLine($"[green]✓ {okCount} action(s) completed[/]");
+                summary.AppendLine($"✓ {okCount} action(s) completed");
             if (failCount > 0)
-                summary.AppendLine($"[red]✗ {failCount} action(s) failed or denied[/]");
+                summary.AppendLine($"✗ {failCount} action(s) failed or denied");
             summary.AppendLine();
 
             var detailed = sb.ToString();
