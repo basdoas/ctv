@@ -18,6 +18,8 @@ public static class Providers
 
     public static IChatProvider Create(ProviderConfig p) => p.Kind switch
     {
+        "antigravity" => new AntigravityProvider(p),
+        "gemini-cli" => new GeminiCliProvider(p),
         "anthropic" => new AnthropicProvider(p),
         "gemini" => new GeminiProvider(p),
         _ => new OpenAiCompatProvider(p),
@@ -53,6 +55,11 @@ public static class Providers
     /// <summary>Asks the provider which models it offers (so defaults never go stale).</summary>
     public static async Task<List<string>> ListModelsAsync(ProviderConfig p, CancellationToken ct = default)
     {
+        if (p.Kind == "antigravity")
+            return await AntigravityCli.ListModelsAsync(p, ct);
+        if (p.Kind == "gemini-cli")
+            return GeminiCli.DefaultModels.ToList();
+
         var key = ConfigStore.ResolveKey(p);
         var baseUrl = p.BaseUrl.TrimEnd('/');
         HttpRequestMessage req;
@@ -65,7 +72,7 @@ public static class Providers
                 break;
             case "gemini":
                 req = new HttpRequestMessage(HttpMethod.Get, baseUrl + "/v1beta/models?pageSize=200");
-                req.Headers.Add("x-goog-api-key", key);
+                GeminiProvider.ApplyAuthHeader(req, key);
                 break;
             default:
                 req = new HttpRequestMessage(HttpMethod.Get, baseUrl + "/models");
@@ -80,26 +87,51 @@ public static class Providers
             if (!resp.IsSuccessStatusCode)
                 throw new InvalidOperationException($"HTTP {(int)resp.StatusCode}: {body}");
 
-            using var doc = JsonDocument.Parse(body);
-            var ids = new List<string>();
-            if (p.Kind == "gemini")
-            {
-                if (doc.RootElement.TryGetProperty("models", out var ms))
-                    foreach (var m in ms.EnumerateArray())
-                    {
-                        var name = m.GetProperty("name").GetString() ?? "";
-                        ids.Add(name.StartsWith("models/", StringComparison.Ordinal) ? name[7..] : name);
-                    }
-            }
-            else if (doc.RootElement.TryGetProperty("data", out var data))
-            {
-                foreach (var m in data.EnumerateArray())
-                    if (m.TryGetProperty("id", out var id) && id.GetString() is { } s)
-                        ids.Add(s);
-            }
-            ids.Sort(StringComparer.OrdinalIgnoreCase);
-            return ids;
+            return ParseModelsResponse(p.Kind, body);
         }
+    }
+
+    public static List<string> ParseModelsResponse(string kind, string jsonBody)
+    {
+        using var doc = JsonDocument.Parse(jsonBody);
+        var ids = new List<string>();
+        if (kind == "gemini")
+        {
+            if (doc.RootElement.TryGetProperty("models", out var ms))
+            {
+                foreach (var m in ms.EnumerateArray())
+                {
+                    if (m.TryGetProperty("supportedGenerationMethods", out var methods) &&
+                        methods.ValueKind == JsonValueKind.Array)
+                    {
+                        bool canGenerate = false;
+                        foreach (var method in methods.EnumerateArray())
+                        {
+                            var mv = method.GetString();
+                            if (mv is "generateContent" or "streamGenerateContent")
+                            {
+                                canGenerate = true;
+                                break;
+                            }
+                        }
+                        if (!canGenerate) continue;
+                    }
+
+                    var name = m.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+                    var clean = name.StartsWith("models/", StringComparison.Ordinal) ? name[7..] : name;
+                    if (!string.IsNullOrEmpty(clean))
+                        ids.Add(clean);
+                }
+            }
+        }
+        else if (doc.RootElement.TryGetProperty("data", out var data))
+        {
+            foreach (var m in data.EnumerateArray())
+                if (m.TryGetProperty("id", out var id) && id.GetString() is { } s)
+                    ids.Add(s);
+        }
+        ids.Sort(StringComparer.OrdinalIgnoreCase);
+        return ids;
     }
 }
 
@@ -194,6 +226,18 @@ sealed class AnthropicProvider(ProviderConfig p) : IChatProvider
 
 sealed class GeminiProvider(ProviderConfig p) : IChatProvider
 {
+    internal static void ApplyAuthHeader(HttpRequestMessage req, string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        var trimmed = key.Trim();
+        if (trimmed.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", trimmed[7..].Trim());
+        else if (trimmed.StartsWith("ya29.", StringComparison.Ordinal))
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", trimmed);
+        else
+            req.Headers.Add("x-goog-api-key", trimmed);
+    }
+
     public async IAsyncEnumerable<string> StreamAsync(
         IReadOnlyList<ChatMessage> history, string system, [EnumeratorCancellation] CancellationToken ct)
     {
@@ -230,7 +274,7 @@ sealed class GeminiProvider(ProviderConfig p) : IChatProvider
                 w.WriteEndObject();
             })
         };
-        req.Headers.Add("x-goog-api-key", ConfigStore.ResolveKey(p));
+        ApplyAuthHeader(req, ConfigStore.ResolveKey(p));
 
         await foreach (var data in Providers.PostSse(req, ct))
         {

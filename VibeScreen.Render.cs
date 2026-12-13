@@ -9,6 +9,8 @@ public sealed class TranscriptEntry
 {
     internal string Kind = "system";   // user | assistant | system | tool | cmd | raw
     internal string Text = "";
+    internal string Meta = "";         // model name for assistant entries
+    internal string Time = DateTime.Now.ToString("HH:mm");
     internal List<string> Raw = new(); // pre-formatted (ANSI) lines for "raw" entries
     internal int Dropped;
     internal int Version;
@@ -25,9 +27,16 @@ public static partial class VibeScreen
     const int MaxRawLines = 500;
 
     static readonly Regex HeadingRegex = new(@"^(#{1,6})\s+(.*)$", RegexOptions.Compiled);
+    static readonly Regex ChecklistRegex = new(@"^(\s*)[-*+]\s+\[(?<chk>[ xX])\]\s+(.*)$", RegexOptions.Compiled);
     static readonly Regex BulletRegex = new(@"^(\s*)([-*+]|\d+[.)])\s+(.*)$", RegexOptions.Compiled);
     static readonly Regex RuleRegex = new(@"^(-{3,}|\*{3,}|_{3,})$", RegexOptions.Compiled);
-    static readonly Regex InlineRegex = new(@"\*\*(?<b>[^*\n]+)\*\*|`(?<c>[^`\n]+)`", RegexOptions.Compiled);
+    static readonly Regex TableSepCellRegex = new(@"^:?-{2,}:?$", RegexOptions.Compiled);
+    static readonly Regex InlineRegex = new(
+        @"`(?<c>[^`\n]+)`|\*\*(?<b>[^*\n]+)\*\*|~~(?<s>[^~\n]+)~~|\[(?<lt>[^\]\n]+)\]\((?<lu>[^)\s]+)\)|(?<![*\w])\*(?<i>[^*\s][^*\n]*?)\*(?!\*)",
+        RegexOptions.Compiled);
+    static readonly Regex CodeTokenRegex = new(
+        @"(?<cmt>//.*$|#.*$|--.*$)|(?<str>""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*')|\b(?<kw>public|private|protected|internal|static|sealed|abstract|partial|class|struct|record|interface|enum|namespace|using|return|if|else|switch|case|for|foreach|while|do|break|continue|try|catch|finally|throw|new|var|const|let|function|async|await|true|false|null|void|int|string|bool|double|float|def|import|from|as|fn|mut|impl|pub|match|func|package|type|select|where|insert|update|delete)\b|\b(?<num>\d+(?:\.\d+)?)\b",
+        RegexOptions.Compiled);
     static readonly Regex MarkupTagRegex = new(@"\[/?(green|red|yellow|dim|bold|cyan|blue)\]", RegexOptions.Compiled);
 
     static readonly Regex WriteBlock = new(@"<write_file\s+path=[""'](?<p>[^""']+)[""']\s*>(?<c>.*?)</write_file>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -84,7 +93,11 @@ public static partial class VibeScreen
             "assistant" => "assistant",
             _ => "system",
         };
-        _entries.Add(new TranscriptEntry { Kind = kind, Text = m.Content });
+        var active = _cfg?.Active();
+        string meta = kind == "assistant" && active is not null
+            ? (!string.IsNullOrEmpty(active.Model) ? active.Model : active.Name)
+            : "";
+        _entries.Add(new TranscriptEntry { Kind = kind, Text = m.Content, Meta = meta });
     }
 
     /// <summary>Echoes a slash command / shell line the user just entered.</summary>
@@ -104,7 +117,11 @@ public static partial class VibeScreen
         lock (Gate)
         {
             _cfg = cfg;
-            var e = new TranscriptEntry { Kind = "assistant", Live = true };
+            var active = cfg.Active();
+            string meta = active is not null
+                ? (!string.IsNullOrEmpty(active.Model) ? active.Model : active.Name)
+                : "";
+            var e = new TranscriptEntry { Kind = "assistant", Live = true, Meta = meta };
             _entries.Add(e);
             _follow = true;
             _dirty = true;
@@ -274,42 +291,51 @@ public static partial class VibeScreen
     {
         var lines = new List<string>();
         string accent = Fg(theme.From);
+        string accent2 = Fg(theme.To);
 
         switch (e.Kind)
         {
             case "user":
                 lines.Add("");
-                lines.Add($"{Cyan}❯ You{Reset}");
-                AddBody(lines, e.Text, cw, 14, "  ");
+                lines.Add($"  {Cyan}{Bold}❯ You{Reset}  {Dim}{e.Time}{Reset}");
+                AddBody(lines, e.Text, cw, 16, $"  {Cyan}▎{Reset} ");
                 break;
 
             case "assistant":
                 if (e.Text.Length == 0) break; // nothing to show yet; the prompt box shows the spinner
                 lines.Add("");
-                lines.Add($"{accent}{Bold}✦ ctv{Reset}");
-                RenderAssistantBody(lines, e.Text, e.Live, cw, accent);
+                string modelTag = e.Meta.Length > 0 ? $" {Dim}· {e.Meta}{Reset}" : "";
+                string liveTag = e.Live ? $"  {Yellow}●{Reset}" : $"  {Dim}{e.Time}{Reset}";
+                lines.Add($"  {accent}{Bold}✦ ctv{Reset}{modelTag}{liveTag}");
+                RenderAssistantBody(lines, e.Text, e.Live, cw, accent, accent2);
                 break;
 
             case "cmd":
                 lines.Add("");
-                lines.Add($"{Dim}❯ {AnsiText.Truncate(AnsiText.Clean(e.Text, false), Math.Max(4, cw - 3))}{Reset}");
+                string cmdGlyph = e.Text.StartsWith('!') ? $"{Yellow}${Reset}" : $"{accent2}⌘{Reset}";
+                lines.Add($"  {cmdGlyph} {Dim}{AnsiText.Truncate(AnsiText.Clean(e.Text, false), Math.Max(4, cw - 5))}{Reset}");
                 break;
 
             case "tool":
                 {
                     lines.Add("");
-                    lines.Add($"{Dim}▸ tool result{Reset}");
                     string t = MarkupTagRegex.Replace(AnsiText.Clean(e.Text, true), "");
                     var tl = t.Split('\n').Select(s => s.TrimEnd()).Where(s => s.Length > 0).ToList();
+                    bool hasErr = tl.Any(l => l.StartsWith('✗') || l.StartsWith("Error:", StringComparison.OrdinalIgnoreCase));
+                    string badge = hasErr ? $"{Yellow}▸ tool output{Reset}" : $"{Green}▸ tool output{Reset}";
+                    lines.Add($"  {badge}");
                     int shown = Math.Min(tl.Count, 12);
                     for (int i = 0; i < shown; i++)
                     {
                         string l = tl[i];
-                        string style = l.StartsWith('✓') ? Green : l.StartsWith('✗') ? Red : Dim;
-                        foreach (var w in AnsiText.Wrap(l, cw - 2)) lines.Add($"  {style}{w}{Reset}");
+                        string style = l.StartsWith('✓') ? Green
+                            : (l.StartsWith('✗') || l.StartsWith("Error:", StringComparison.OrdinalIgnoreCase)) ? Red
+                            : Dim;
+                        foreach (var w in AnsiText.Wrap(l, cw - 4))
+                            lines.Add($"  {Dim}│{Reset} {style}{w}{Reset}");
                     }
                     if (tl.Count > shown)
-                        lines.Add($"  {Dim}… {tl.Count - shown} more lines (the model sees all of it){Reset}");
+                        lines.Add($"  {Dim}╰─ … {tl.Count - shown} more lines sent to model{Reset}");
                     break;
                 }
 
@@ -323,12 +349,17 @@ public static partial class VibeScreen
             default: // system
                 {
                     lines.Add("");
-                    string style = e.Text.StartsWith("Error", StringComparison.OrdinalIgnoreCase) ? Red : Dim;
+                    bool isErr = e.Text.StartsWith("Error", StringComparison.OrdinalIgnoreCase);
+                    bool isOk = e.Text.Contains("updated", StringComparison.OrdinalIgnoreCase) ||
+                                e.Text.Contains("loaded", StringComparison.OrdinalIgnoreCase) ||
+                                e.Text.Contains("available", StringComparison.OrdinalIgnoreCase);
+                    string style = isErr ? Red : isOk ? Green : Dim;
+                    string icon = isErr ? "✗ " : isOk ? "✓ " : "• ";
                     bool first = true;
                     foreach (var part in AnsiText.Clean(e.Text, true).Split('\n'))
-                        foreach (var w in AnsiText.Wrap(part, cw - 2))
+                        foreach (var w in AnsiText.Wrap(part, cw - 4))
                         {
-                            lines.Add($"{style}{(first ? "· " : "  ")}{w}{Reset}");
+                            lines.Add($"  {style}{(first ? icon : "  ")}{w}{Reset}");
                             first = false;
                         }
                     break;
@@ -339,19 +370,36 @@ public static partial class VibeScreen
 
     static void AddBody(List<string> lines, string text, int cw, int maxLines, string indent)
     {
+        int indentW = AnsiText.VisibleWidth(indent);
         var parts = AnsiText.Clean(text, true).Split('\n');
         int shown = Math.Min(parts.Length, maxLines);
         for (int i = 0; i < shown; i++)
-            foreach (var w in AnsiText.Wrap(parts[i].TrimEnd(), cw - indent.Length))
+            foreach (var w in AnsiText.Wrap(parts[i].TrimEnd(), Math.Max(10, cw - indentW)))
                 lines.Add(indent + w);
         if (parts.Length > shown)
             lines.Add($"{indent}{Dim}… {parts.Length - shown} more lines{Reset}");
     }
 
-    static string Inline(string s) =>
-        InlineRegex.Replace(s, m => m.Groups["b"].Success
-            ? $"\x1b[1m{m.Groups["b"].Value}\x1b[22m"
-            : $"\x1b[38;5;180m{m.Groups["c"].Value}\x1b[39m");
+    internal static string Inline(string s, string accent2 = "\x1b[36m") =>
+        InlineRegex.Replace(s, m =>
+        {
+            if (m.Groups["c"].Success) return $"\x1b[38;5;180m{m.Groups["c"].Value}{Reset}";
+            if (m.Groups["b"].Success) return $"{Bold}{m.Groups["b"].Value}{Reset}";
+            if (m.Groups["s"].Success) return $"{Dim}\x1b[9m{m.Groups["s"].Value}{Reset}";
+            if (m.Groups["lt"].Success) return $"{accent2}\x1b[4m{m.Groups["lt"].Value}{Reset}{Dim} ({m.Groups["lu"].Value}){Reset}";
+            if (m.Groups["i"].Success) return $"\x1b[3m{m.Groups["i"].Value}{Reset}";
+            return m.Value;
+        });
+
+    internal static string HighlightCodeLine(string plainLine, string accent2) =>
+        CodeTokenRegex.Replace(plainLine, m =>
+        {
+            if (m.Groups["cmt"].Success) return $"\x1b[38;5;243m{m.Value}{Reset}\x1b[38;5;252m";
+            if (m.Groups["str"].Success) return $"\x1b[38;5;180m{m.Value}{Reset}\x1b[38;5;252m";
+            if (m.Groups["kw"].Success) return $"{accent2}{m.Value}{Reset}\x1b[38;5;252m";
+            if (m.Groups["num"].Success) return $"\x1b[38;5;115m{m.Value}{Reset}\x1b[38;5;252m";
+            return m.Value;
+        });
 
     static string SummarizeToolBlocks(string text, bool live)
     {
@@ -399,15 +447,35 @@ public static partial class VibeScreen
         return text;
     }
 
-    static void RenderAssistantBody(List<string> lines, string content, bool live, int cw, string accent)
+    static void RenderAssistantBody(List<string> lines, string content, bool live, int cw, string accent, string accent2)
     {
         string text = SummarizeToolBlocks(AnsiText.Clean(content, true), live);
+        var rawLines = text.Split('\n');
         bool inCode = false;
+        int codeLineNum = 0;
+        int codeBoxW = Math.Clamp(cw - 2, 24, 108);
+        int codeInnerW = Math.Max(10, codeBoxW - 9); // "│ 123 │ " (8) + " │" (2) -> inner
+        int artifactIdx = 0;
+        var tableBuf = new List<string>();
 
-        foreach (var raw in text.Split('\n'))
+        void FlushTable()
         {
-            string line = raw.TrimEnd();
+            if (tableBuf.Count == 0) return;
+            RenderMarkdownTable(lines, tableBuf, cw, accent, accent2);
+            tableBuf.Clear();
+        }
+
+        for (int li = 0; li < rawLines.Length; li++)
+        {
+            string line = rawLines[li].TrimEnd();
             string trimmed = line.TrimStart();
+
+            if (!inCode && IsMarkdownTableRow(trimmed))
+            {
+                tableBuf.Add(trimmed);
+                continue;
+            }
+            FlushTable();
 
             if (line.Length > 0 && line[0] == ToolMarker)
             {
@@ -415,12 +483,12 @@ public static partial class VibeScreen
                 int sp = body.IndexOf(' ');
                 string kind = sp > 0 ? body[..sp] : body;
                 string rest = sp > 0 ? body[(sp + 1)..].Trim() : "";
-                var wr = AnsiText.Wrap(rest, Math.Max(10, cw - 6 - AnsiText.Width(kind)));
+                var wr = AnsiText.Wrap(rest, Math.Max(10, cw - 8 - AnsiText.Width(kind)));
                 for (int i = 0; i < wr.Count; i++)
                 {
                     lines.Add(i == 0
-                        ? $"  {Yellow}▸{Reset} {Bold}{kind}{Reset} {Dim}{wr[i]}{Reset}"
-                        : $"    {new string(' ', AnsiText.Width(kind) + 1)}{Dim}{wr[i]}{Reset}");
+                        ? $"  {accent2}╭▸{Reset} {Bold}{kind}{Reset} {Dim}{wr[i]}{Reset}"
+                        : $"  {accent2}│{Reset}  {new string(' ', AnsiText.Width(kind) + 1)}{Dim}{wr[i]}{Reset}");
                 }
                 continue;
             }
@@ -430,21 +498,34 @@ public static partial class VibeScreen
                 if (!inCode)
                 {
                     inCode = true;
+                    codeLineNum = 0;
+                    artifactIdx++;
                     string lang = trimmed[3..].Trim();
-                    lines.Add($"  {Dim}╭─ {(lang.Length > 0 ? lang : "code")}{Reset}");
+                    string label = lang.Length > 0 ? $" {lang} " : " code ";
+                    string rightHint = $" #{artifactIdx} · /artifacts ";
+                    int dashes = Math.Max(1, codeBoxW - 3 - AnsiText.Width(label) - AnsiText.Width(rightHint));
+                    lines.Add($"  {Dim}╭─{Reset}{accent2}{Bold}{label}{Reset}{Dim}{new string('─', dashes)}{rightHint}╮{Reset}");
                 }
                 else
                 {
                     inCode = false;
-                    lines.Add($"  {Dim}╰─{Reset}");
+                    lines.Add($"  {Dim}╰{new string('─', codeBoxW - 2)}╯{Reset}");
                 }
                 continue;
             }
 
             if (inCode)
             {
-                foreach (var w in AnsiText.Wrap(line, cw - 4))
-                    lines.Add($"  {Dim}│{Reset} \x1b[38;5;252m{w}{Reset}");
+                codeLineNum++;
+                var wrapped = AnsiText.Wrap(line, codeInnerW);
+                for (int wi = 0; wi < wrapped.Count; wi++)
+                {
+                    string numCol = wi == 0 ? $"{codeLineNum,3}" : "  ·";
+                    string plainSeg = wrapped[wi];
+                    int pad = Math.Max(0, codeInnerW - AnsiText.VisibleWidth(plainSeg));
+                    string colored = HighlightCodeLine(plainSeg, accent2);
+                    lines.Add($"  {Dim}│ {numCol} │{Reset} \x1b[38;5;252m{colored}{Reset}{new string(' ', pad)} {Dim}│{Reset}");
+                }
                 continue;
             }
 
@@ -453,14 +534,32 @@ public static partial class VibeScreen
             var h = HeadingRegex.Match(line);
             if (h.Success)
             {
-                foreach (var w in AnsiText.Wrap(h.Groups[2].Value, cw - 2))
-                    lines.Add($"  {accent}{Bold}{w}{Reset}");
+                int level = h.Groups[1].Value.Length;
+                string prefix = level == 1 ? "◆ " : level == 2 ? "▸ " : "";
+                string hColor = level <= 2 ? accent : accent2;
+                foreach (var w in AnsiText.Wrap(Inline(h.Groups[2].Value, accent2), cw - 4))
+                    lines.Add($"  {hColor}{Bold}{prefix}{w}{Reset}");
                 continue;
             }
 
             if (RuleRegex.IsMatch(trimmed))
             {
                 lines.Add($"  {Dim}{new string('─', Math.Max(4, cw - 4))}{Reset}");
+                continue;
+            }
+
+            var chk = ChecklistRegex.Match(line);
+            if (chk.Success)
+            {
+                string indent = new string(' ', Math.Min(chk.Groups[1].Length, 8));
+                bool done = chk.Groups["chk"].Value is "x" or "X";
+                string box = done ? $"{Green}✓{Reset}" : $"{Yellow}☐{Reset}";
+                int hang = indent.Length + 2;
+                var wr = AnsiText.Wrap(Inline(chk.Groups[2].Value, accent2), cw - 2 - hang);
+                for (int i = 0; i < wr.Count; i++)
+                    lines.Add(i == 0
+                        ? $"  {indent}{box} {(done ? Dim + wr[i] + Reset : wr[i])}"
+                        : $"  {new string(' ', hang)}{wr[i]}");
                 continue;
             }
 
@@ -471,7 +570,7 @@ public static partial class VibeScreen
                 string marker = b.Groups[2].Value;
                 string bullet = char.IsDigit(marker[0]) ? marker : "•";
                 int hang = indent.Length + AnsiText.Width(bullet) + 1;
-                var wr = AnsiText.Wrap(Inline(b.Groups[3].Value), cw - 2 - hang);
+                var wr = AnsiText.Wrap(Inline(b.Groups[3].Value, accent2), cw - 2 - hang);
                 for (int i = 0; i < wr.Count; i++)
                     lines.Add(i == 0
                         ? $"  {indent}{accent}{bullet}{Reset} {wr[i]}"
@@ -481,15 +580,105 @@ public static partial class VibeScreen
 
             if (trimmed.StartsWith('>'))
             {
-                foreach (var w in AnsiText.Wrap(trimmed.TrimStart('>').Trim(), cw - 4))
-                    lines.Add($"  {Dim}▎ {w}{Reset}");
+                foreach (var w in AnsiText.Wrap(Inline(trimmed.TrimStart('>').Trim(), accent2), cw - 5))
+                    lines.Add($"  {accent2}▎{Reset} {Dim}{w}{Reset}");
                 continue;
             }
 
-            foreach (var w in AnsiText.Wrap(Inline(line), cw - 2))
+            foreach (var w in AnsiText.Wrap(Inline(line, accent2), cw - 2))
                 lines.Add($"  {w}");
         }
 
-        if (inCode && !live) lines.Add($"  {Dim}╰─{Reset}");
+        FlushTable();
+        if (inCode && !live) lines.Add($"  {Dim}╰{new string('─', codeBoxW - 2)}╯{Reset}");
+    }
+
+    static bool IsMarkdownTableRow(string trimmed) =>
+        trimmed.Length >= 3 && trimmed.StartsWith('|') && trimmed.EndsWith('|') && trimmed.Count(c => c == '|') >= 2;
+
+    internal static void RenderMarkdownTable(List<string> lines, List<string> rawRows, int cw, string accent, string accent2)
+    {
+        var parsed = new List<(bool IsSep, List<string> Cells)>();
+        int cols = 0;
+
+        foreach (var r in rawRows)
+        {
+            var inner = r.Trim('|');
+            var cells = inner.Split('|').Select(c => c.Trim()).ToList();
+            bool isSep = cells.Count > 0 && cells.All(c => TableSepCellRegex.IsMatch(c));
+            cols = Math.Max(cols, cells.Count);
+            parsed.Add((isSep, cells));
+        }
+
+        if (cols == 0 || parsed.Count == 0) return;
+
+        var widths = new int[cols];
+        foreach (var (isSep, cells) in parsed)
+        {
+            if (isSep) continue;
+            for (int c = 0; c < cells.Count; c++)
+                widths[c] = Math.Max(widths[c], AnsiText.VisibleWidth(Inline(cells[c], accent2)));
+        }
+        for (int c = 0; c < cols; c++)
+            widths[c] = Math.Max(3, widths[c]);
+
+        // Shrink widest columns proportionally if table exceeds available terminal width
+        int maxTotal = Math.Max(cols * 4, cw - 4 - (3 * cols + 1));
+        while (widths.Sum() > maxTotal)
+        {
+            int widestIdx = 0;
+            for (int c = 1; c < cols; c++)
+                if (widths[c] > widths[widestIdx]) widestIdx = c;
+            if (widths[widestIdx] <= 4) break;
+            widths[widestIdx]--;
+        }
+
+        string BorderRow(char left, char mid, char right)
+        {
+            var sb = new StringBuilder("  ").Append(Dim).Append(left);
+            for (int c = 0; c < cols; c++)
+            {
+                if (c > 0) sb.Append(mid);
+                sb.Append(new string('─', widths[c] + 2));
+            }
+            sb.Append(right).Append(Reset);
+            return sb.ToString();
+        }
+
+        lines.Add(BorderRow('╭', '┬', '╮'));
+        bool headerRow = parsed.Count > 1 && parsed[1].IsSep;
+        for (int ri = 0; ri < parsed.Count; ri++)
+        {
+            var (isSep, cells) = parsed[ri];
+            if (isSep)
+            {
+                lines.Add(BorderRow('├', '┼', '┤'));
+                continue;
+            }
+
+            var sb = new StringBuilder("  ").Append(Dim).Append('│').Append(Reset);
+            for (int c = 0; c < cols; c++)
+            {
+                string rawCell = c < cells.Count ? cells[c] : "";
+                string plainTrunc = AnsiText.Truncate(AnsiText.Strip(Inline(rawCell, accent2)), widths[c]);
+                string styled = AnsiText.Width(rawCell) <= widths[c]
+                    ? Inline(rawCell, accent2)
+                    : plainTrunc;
+                int visW = AnsiText.VisibleWidth(styled);
+                if (visW > widths[c])
+                {
+                    styled = AnsiText.Truncate(AnsiText.Strip(styled), widths[c]);
+                    visW = AnsiText.Width(styled);
+                }
+                int pad = Math.Max(0, widths[c] - visW);
+                if (ri == 0 && headerRow)
+                    sb.Append(' ').Append(accent).Append(Bold).Append(styled).Append(Reset).Append(new string(' ', pad)).Append(' ');
+                else
+                    sb.Append(' ').Append(styled).Append(new string(' ', pad)).Append(' ');
+                sb.Append(Dim).Append('│').Append(Reset);
+            }
+            lines.Add(sb.ToString());
+        }
+        lines.Add(BorderRow('╰', '┴', '╯'));
     }
 }

@@ -94,7 +94,20 @@ public static partial class VibeScreen
                 }
 
                 var ev = NextEvent(80);
-                if (ev is not KeyEvent keyEvent) continue; // timeouts and mouse reports are ignored inside dialogs
+                if (ev is MouseEvent mouse)
+                {
+                    int delta = mouse.WheelUp ? -2 : mouse.WheelDown ? 2 : 0;
+                    if (delta != 0)
+                    {
+                        lock (Gate)
+                        {
+                            m.OnWheel(delta);
+                            DrawLocked();
+                        }
+                    }
+                    continue;
+                }
+                if (ev is not KeyEvent keyEvent) continue;
 
                 bool done;
                 lock (Gate)
@@ -128,6 +141,7 @@ public static partial class VibeScreen
 
         /// <summary>Returns true when the dialog is finished.</summary>
         public abstract bool HandleKey(ConsoleKeyInfo k);
+        public virtual void OnWheel(int delta) { }
         public abstract void Render(StringBuilder sb, int W, int H, string accent);
 
         protected static void Top(StringBuilder sb, int row, int col, int boxW, string title, string border)
@@ -137,15 +151,34 @@ public static partial class VibeScreen
             sb.Append($"\x1b[{row};{col}H{border}╭─ {Bold}{t}{Reset}{border} {new string('─', dashes)}╮{Reset}");
         }
 
-        protected static void Line(StringBuilder sb, int row, int col, int boxW, string styled, string border)
+        protected static void Line(StringBuilder sb, int row, int col, int boxW, string styled, string border, string? rightEdge = null)
         {
             int innerW = boxW - 4;
             int w = AnsiText.VisibleWidth(styled);
-            sb.Append($"\x1b[{row};{col}H{border}│{Reset} {styled}{new string(' ', Math.Max(0, innerW - w))} {border}│{Reset}");
+            string edge = rightEdge ?? $"{border}│{Reset}";
+            sb.Append($"\x1b[{row};{col}H{border}│{Reset} {styled}{new string(' ', Math.Max(0, innerW - w))} {edge}");
         }
 
         protected static void Bottom(StringBuilder sb, int row, int col, int boxW, string border) =>
             sb.Append($"\x1b[{row};{col}H{border}╰{new string('─', boxW - 2)}╯{Reset}");
+
+        protected static void Shadow(StringBuilder sb, int row0, int col0, int boxW, int boxH, int W, int H)
+        {
+            const string sh = "\x1b[38;5;236m";
+            int rightCol = col0 + boxW;
+            if (rightCol <= W)
+            {
+                for (int r = row0 + 1; r < row0 + boxH && r < H; r++)
+                    sb.Append($"\x1b[{r};{rightCol}H{sh}░{Reset}");
+            }
+            int botRow = row0 + boxH;
+            if (botRow < H)
+            {
+                int len = Math.Max(0, Math.Min(boxW, W - col0));
+                if (len > 0)
+                    sb.Append($"\x1b[{botRow};{col0 + 1}H{sh}{new string('▀', len)}{Reset}");
+            }
+        }
     }
 
     sealed class SelectModal : Modal
@@ -182,8 +215,14 @@ public static partial class VibeScreen
             _sel = Math.Clamp(next, 0, _idx.Count - 1);
         }
 
+        public override void OnWheel(int delta) => Move(delta, false);
+
         public override bool HandleKey(ConsoleKeyInfo k)
         {
+            bool ctrl = (k.Modifiers & ConsoleModifiers.Control) != 0;
+            if (ctrl && k.Key is ConsoleKey.N or ConsoleKey.J) { Move(1, true); return false; }
+            if (ctrl && k.Key is ConsoleKey.P or ConsoleKey.K) { Move(-1, true); return false; }
+
             switch (k.Key)
             {
                 case ConsoleKey.Enter:
@@ -240,50 +279,82 @@ public static partial class VibeScreen
             if (_sel >= _top + vis) _top = _sel - vis + 1;
             _top = Math.Max(0, _top);
 
-            int boxH = vis + 3 + (showFilter ? 1 : 0);
+            int boxH = vis + 3 + (showFilter ? 2 : 0);
             int row0 = Math.Max(2, (H - boxH) / 2);
             int col0 = Math.Max(1, (W - boxW) / 2 + 1);
             int r = row0;
 
             Top(sb, r++, col0, boxW, _title, accent);
 
+            string query = _filter.Text.Trim();
             if (showFilter)
             {
-                string f = AnsiText.Truncate(_filter.Text, Math.Max(1, innerW - 10));
-                Line(sb, r, col0, boxW, $"{Dim}search:{Reset} {f}", accent);
+                string countBadge = $"{_idx.Count}/{_all.Count}";
+                int queryAvail = Math.Max(1, innerW - 4 - countBadge.Length);
+                string f = AnsiText.Truncate(_filter.Text, queryAvail);
+                int pad = Math.Max(1, innerW - 2 - AnsiText.Width(f) - countBadge.Length);
+                Line(sb, r, col0, boxW, $"{accent}⌕{Reset} {f}{new string(' ', pad)}{Dim}{countBadge}{Reset}", accent);
                 CursorRow = r;
-                CursorCol = col0 + 2 + 8 + AnsiText.Width(f);
+                CursorCol = col0 + 2 + 2 + AnsiText.Width(f);
                 r++;
+                Line(sb, r++, col0, boxW, $"{Dim}{new string('─', innerW)}{Reset}", accent);
             }
             else
             {
                 CursorRow = 0;
             }
 
+            int thumbStart = -1, thumbLen = 0;
+            if (_idx.Count > vis)
+            {
+                int maxTop = Math.Max(1, _idx.Count - vis);
+                thumbLen = Math.Max(1, vis * vis / _idx.Count);
+                thumbStart = (int)((long)_top * (vis - thumbLen) / maxTop);
+            }
+
             for (int i = 0; i < vis; i++)
             {
                 int ix = _top + i;
+                string? rightEdge = thumbStart >= 0
+                    ? (i >= thumbStart && i < thumbStart + thumbLen ? $"{accent}┃{Reset}" : $"{Dim}│{Reset}")
+                    : null;
+
                 if (_idx.Count == 0)
                 {
-                    Line(sb, r++, col0, boxW, i == 0 ? $"{Dim}no matches{Reset}" : "", accent);
+                    Line(sb, r++, col0, boxW, i == 0 ? $"{Dim}no matching items{Reset}" : "", accent, rightEdge);
                     continue;
                 }
                 if (ix >= _idx.Count)
                 {
-                    Line(sb, r++, col0, boxW, "", accent);
+                    Line(sb, r++, col0, boxW, "", accent, rightEdge);
                     continue;
                 }
 
                 string num = _all.Count <= 9 && _filter.IsEmpty ? $"{ix + 1}. " : "";
-                string label = AnsiText.Truncate(num + _all[_idx[ix]], Math.Max(1, innerW - 2));
-                Line(sb, r++, col0, boxW,
-                    ix == _sel ? $"{accent}▸ {Bold}{label}{Reset}" : $"  {label}", accent);
+                string plainItem = AnsiText.Truncate(num + _all[_idx[ix]], Math.Max(1, innerW - 2));
+                if (ix == _sel)
+                {
+                    Line(sb, r++, col0, boxW, $"{accent}▸ {Bold}{plainItem}{Reset}", accent, rightEdge);
+                }
+                else
+                {
+                    string highlighted = query.Length > 0 ? HighlightSubstr(plainItem, query, accent) : plainItem;
+                    Line(sb, r++, col0, boxW, $"  {highlighted}", accent, rightEdge);
+                }
             }
 
-            string hint = "↑↓ move · Enter select · Esc " + (_filter.IsEmpty ? "cancel" : "clear filter")
-                          + (showFilter ? " · type to filter" : "");
+            string hint = "↑↓/wheel move · Enter select · Esc " + (_filter.IsEmpty ? "cancel" : "clear filter")
+                          + (showFilter ? " · type to search" : "");
             Line(sb, r++, col0, boxW, $"{Dim}{AnsiText.Truncate(hint, innerW)}{Reset}", accent);
             Bottom(sb, r, col0, boxW, accent);
+            Shadow(sb, row0, col0, boxW, boxH, W, H);
+        }
+
+        static string HighlightSubstr(string text, string query, string accent)
+        {
+            int pos = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+            if (pos < 0) return text;
+            return text[..pos] + accent + Bold + text.Substring(pos, query.Length) + Reset + text[(pos + query.Length)..];
         }
     }
 
@@ -301,6 +372,9 @@ public static partial class VibeScreen
             _items = items;
             _sel = Math.Clamp(initial, 0, Math.Max(0, items.Count - 1));
         }
+
+        public override void OnWheel(int delta) =>
+            _sel = Math.Clamp(_sel + (delta > 0 ? 1 : -1), 0, Math.Max(0, _items.Count - 1));
 
         public override bool HandleKey(ConsoleKeyInfo k)
         {
@@ -366,8 +440,9 @@ public static partial class VibeScreen
             for (int i = 0; i < 3; i++)
                 Line(sb, r++, col0, boxW, i < hint.Count ? hint[i] : "", accent);
 
-            Line(sb, r++, col0, boxW, $"{Dim}↑↓ move · Enter change · Esc close{Reset}", accent);
+            Line(sb, r++, col0, boxW, $"{Dim}↑↓/wheel move · Enter change · Esc close{Reset}", accent);
             Bottom(sb, r, col0, boxW, accent);
+            Shadow(sb, row0, col0, boxW, boxH, W, H);
         }
     }
 
@@ -443,6 +518,7 @@ public static partial class VibeScreen
             if (_error.Length > 0) Line(sb, r++, col0, boxW, $"{Red}{_error}{Reset}", accent);
             Line(sb, r++, col0, boxW, $"{Dim}Enter confirm · Esc cancel{Reset}", accent);
             Bottom(sb, r, col0, boxW, accent);
+            Shadow(sb, row0, col0, boxW, boxH, W, H);
         }
     }
 
@@ -518,6 +594,7 @@ public static partial class VibeScreen
             }
             Line(sb, r++, col0, boxW, $"{Dim}1-5 choose · Enter confirm · Esc deny{Reset}", Yellow);
             Bottom(sb, r, col0, boxW, Yellow);
+            Shadow(sb, row0, col0, boxW, boxH, W, H);
         }
     }
 
@@ -567,6 +644,12 @@ public static partial class VibeScreen
             return false;
         }
 
+        public override void OnWheel(int delta)
+        {
+            int maxScroll = Math.Max(0, _blocks[_idx].Code.Split('\n').Length - 1);
+            _scroll = Math.Clamp(_scroll + delta, 0, maxScroll);
+        }
+
         public override void Render(StringBuilder sb, int W, int H, string accent)
         {
             var (lang, code) = _blocks[_idx];
@@ -575,25 +658,32 @@ public static partial class VibeScreen
             int visibleLines = Math.Max(1, H - 12);
             _scroll = Math.Clamp(_scroll, 0, Math.Max(0, totalLines - visibleLines));
 
-            int boxW = Math.Clamp(80, 40, Math.Max(40, W - 4));
+            int boxW = Math.Clamp(86, 40, Math.Max(40, W - 4));
             int innerW = boxW - 4;
-            int boxH = visibleLines + 6;
+            int boxH = visibleLines + 5;
             int row0 = Math.Max(2, (H - boxH) / 2);
             int col0 = Math.Max(1, (W - boxW) / 2 + 1);
             int r = row0;
 
-            Top(sb, r++, col0, boxW, $"Artifact {_idx + 1}/{_blocks.Count} · {lang}", accent);
-            Line(sb, r++, col0, boxW, $"{Dim}◀◀ prev · ▶▶ next · ▲▼ scroll · Enter copy · Esc close{Reset}", accent);
-            Line(sb, r++, col0, boxW, "", accent);
+            string langLabel = string.IsNullOrEmpty(lang) ? "code" : lang;
+            Top(sb, r++, col0, boxW, $"Artifact {_idx + 1}/{_blocks.Count} · {langLabel} ({totalLines} lines)", accent);
+            Line(sb, r++, col0, boxW, $"{Dim}◀/▶ switch block · ▲/▼/wheel scroll · Enter copy to clipboard · Esc close{Reset}", accent);
+            Line(sb, r++, col0, boxW, $"{Dim}{new string('─', innerW)}{Reset}", accent);
 
-            for (int i = _scroll; i < _scroll + visibleLines && i < totalLines; i++)
+            for (int i = _scroll; i < _scroll + visibleLines; i++)
             {
-                string line = lines[i];
-                string styled = AnsiText.Truncate(line, Math.Max(1, innerW - 2));
-                Line(sb, r++, col0, boxW, $"  {styled}", accent);
+                if (i >= totalLines)
+                {
+                    Line(sb, r++, col0, boxW, "", accent);
+                    continue;
+                }
+                string plain = AnsiText.Truncate(AnsiText.Clean(lines[i], false), Math.Max(1, innerW - 7));
+                string colored = HighlightCodeLine(plain, accent);
+                Line(sb, r++, col0, boxW, $"{Dim}{i + 1,3} │{Reset} \x1b[38;5;252m{colored}{Reset}", accent);
             }
 
             Bottom(sb, r, col0, boxW, accent);
+            Shadow(sb, row0, col0, boxW, boxH, W, H);
         }
     }
 }

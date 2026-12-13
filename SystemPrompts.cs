@@ -3,18 +3,26 @@ namespace Ctv;
 
 public static class SystemPrompts
 {
-    public static string Build(AppConfig cfg)
+    public static string Build(AppConfig cfg, string? workspaceDir = null)
     {
         var basePrompt = string.IsNullOrWhiteSpace(cfg.SystemPrompt)
             ? "You are ctv, a helpful and concise assistant living in the user's terminal."
             : cfg.SystemPrompt;
+
+        var cwd = string.IsNullOrWhiteSpace(workspaceDir) ? Directory.GetCurrentDirectory() : Path.GetFullPath(workspaceDir);
 
         var memories = Memories.Load();
         var memoryBlock = memories.Count > 0
             ? $"\nPERSISTENT MEMORIES:\n" + string.Join("\n", memories.Select(m => $"- {m}"))
             : "";
 
-        var skills = Skills.LoadAll();
+        var rules = LoadWorkspaceRules(cwd);
+        var rulesBlock = rules.Count > 0
+            ? "\nWORKSPACE RULES (Antigravity / GEMINI.md / AGENTS.md):\n" + string.Join("\n\n", rules.Select(r =>
+                $"### {r.Label}\n{(r.Content.Length > 4000 ? r.Content[..4000] + "\n... [truncated]" : r.Content)}"))
+            : "";
+
+        var skills = Skills.LoadAll(cwd);
         var skillsBlock = skills.Count > 0
             ? "\nINSTALLED SKILLS:\n" + string.Join("\n\n", skills.Select(s =>
                 $"### Skill: {s.Name}\n{(s.Content.Length > 4000 ? s.Content[..4000] + "\n... [truncated]" : s.Content)}"))
@@ -28,7 +36,6 @@ public static class SystemPrompts
             desktop = Directory.Exists(turkish) ? turkish : Path.Combine(home, "Desktop");
         }
 
-        var cwd = Directory.GetCurrentDirectory();
         var os = OperatingSystem.IsLinux() ? "Linux" : OperatingSystem.IsWindows() ? "Windows" : "macOS";
 
         var steps = Math.Max(0, cfg.MaxSteps);
@@ -108,8 +115,56 @@ RULES:
 
 STEP BUDGET:
 {{stepBlock}}
-{{memoryBlock}}{{skillsBlock}}
+{{memoryBlock}}{{rulesBlock}}{{skillsBlock}}
 """;
+    }
+
+    public static List<(string Label, string FilePath, string Content)> LoadWorkspaceRules(string workspaceDir)
+    {
+        var list = new List<(string Label, string FilePath, string Content)>();
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Apply from repository root down to workspaceDir so deeper rules appear after root rules.
+        var ancestors = Skills.EnumerateWorkspaceAncestors(workspaceDir);
+        ancestors.Reverse();
+
+        foreach (var dir in ancestors)
+        {
+            foreach (var fileName in new[] { "GEMINI.md", "AGENTS.md" })
+            {
+                TryAddRuleFile(Path.Combine(dir, fileName), fileName, seenPaths, list);
+            }
+
+            foreach (var agentFolder in new[] { ".agents", ".agent", "_agents", "_agent" })
+            {
+                var rulesDir = Path.Combine(dir, agentFolder, "rules");
+                if (!Directory.Exists(rulesDir)) continue;
+                foreach (var ruleFile in Directory.GetFiles(rulesDir, "*.md").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                {
+                    TryAddRuleFile(ruleFile, $"{agentFolder}/rules/{Path.GetFileName(ruleFile)}", seenPaths, list);
+                }
+            }
+        }
+
+        return list;
+    }
+
+    static void TryAddRuleFile(
+        string path,
+        string label,
+        HashSet<string> seenPaths,
+        List<(string Label, string FilePath, string Content)> list)
+    {
+        if (!File.Exists(path)) return;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            if (!seenPaths.Add(full)) return;
+            var content = File.ReadAllText(full).Trim();
+            if (!string.IsNullOrEmpty(content))
+                list.Add((label, full, content));
+        }
+        catch { /* skip unreadable rule file */ }
     }
 }
 

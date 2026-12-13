@@ -1,6 +1,9 @@
 
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+
+[assembly: InternalsVisibleTo("ctv.Tests")]
 
 namespace Ctv;
 
@@ -8,12 +11,14 @@ public sealed class ProviderConfig
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
-    /// <summary>openai (any OpenAI-compatible API) | anthropic | gemini</summary>
+    /// <summary>openai (any OpenAI-compatible API) | anthropic | gemini | gemini-cli | antigravity</summary>
     public string Kind { get; set; } = "openai";
     public string BaseUrl { get; set; } = "";
-    /// <summary>Literal key, or "env:VAR_NAME" to read it from an environment variable.</summary>
+    /// <summary>Literal key, "Bearer ..."/"ya29..." OAuth token, or "env:VAR_NAME" to read from an environment variable.</summary>
     public string ApiKey { get; set; } = "";
     public string Model { get; set; } = "";
+    /// <summary>Optional isolated CLI profile directory (used for multi-account Google OAuth with gemini-cli).</summary>
+    public string? ProfileDir { get; set; }
     /// <summary>Sampling temperature (0.0-2.0). Null = provider default.</summary>
     public double? Temperature { get; set; }
     /// <summary>Nucleus sampling top_p (0.0-1.0). Null = provider default.</summary>
@@ -75,9 +80,11 @@ public static class Presets
     // Model names are just defaults - change them any time with /model.
     public static readonly Preset[] All =
     {
-        new("openai",     "OpenAI",            "openai",    "https://api.openai.com/v1",                "gpt-5",                         "OPENAI_API_KEY"),
-        new("anthropic",  "Anthropic (Claude)","anthropic", "https://api.anthropic.com",                "claude-sonnet-5-5",             "ANTHROPIC_API_KEY"),
-        new("gemini",     "Google Gemini",     "gemini",    "https://generativelanguage.googleapis.com","gemini-2.5-flash",              "GEMINI_API_KEY"),
+        new("antigravity","Google Antigravity (agy)",           "antigravity", "agy",                             "gemini-4-hydrogen-medium",      null),
+        new("gemini-cli", "Google Gemini (Google OAuth / CLI)", "gemini-cli",  "gemini",                          "gemini-2.5-pro",                null),
+        new("gemini",     "Google Gemini (API Key)",            "gemini",      "https://generativelanguage.googleapis.com","gemini-2.5-flash",     "GEMINI_API_KEY"),
+        new("openai",     "OpenAI",                             "openai",      "https://api.openai.com/v1",       "gpt-5",                         "OPENAI_API_KEY"),
+        new("anthropic",  "Anthropic (Claude)",                 "anthropic",   "https://api.anthropic.com",       "claude-sonnet-5-5",             "ANTHROPIC_API_KEY"),
         new("nvidia",     "NVIDIA NIM",        "openai",    "https://integrate.api.nvidia.com/v1",      "nvidia/nemotron-3-super-120b-a12b", "NVIDIA_API_KEY"),
         new("mistral",    "Mistral",           "openai",    "https://api.mistral.ai/v1",                "mistral-large-latest",          "MISTRAL_API_KEY"),
         new("openrouter", "OpenRouter",        "openai",    "https://openrouter.ai/api/v1",             "openrouter/auto",               "OPENROUTER_API_KEY"),
@@ -123,8 +130,25 @@ public static class ConfigStore
         Platform.SetOwnerReadWrite(FilePath);
     }
 
-    public static string ResolveKey(ProviderConfig p) =>
-        p.ApiKey.StartsWith("env:", StringComparison.Ordinal)
-            ? Environment.GetEnvironmentVariable(p.ApiKey[4..]) ?? ""
-            : p.ApiKey;
+    public static string ResolveKey(ProviderConfig p)
+    {
+        string val;
+        if (p.ApiKey.StartsWith("env:", StringComparison.OrdinalIgnoreCase))
+        {
+            var varName = p.ApiKey[4..];
+            val = Environment.GetEnvironmentVariable(varName) ?? "";
+        }
+        else
+        {
+            val = p.ApiKey;
+        }
+
+        if (string.IsNullOrEmpty(val) && string.Equals(p.Kind, "gemini", StringComparison.OrdinalIgnoreCase))
+        {
+            val = Environment.GetEnvironmentVariable("GEMINI_API_KEY")
+               ?? Environment.GetEnvironmentVariable("GOOGLE_API_KEY")
+               ?? "";
+        }
+        return val;
+    }
 }

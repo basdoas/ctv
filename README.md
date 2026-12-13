@@ -59,12 +59,12 @@ On first start ctv walks you through adding a provider. Everything can be change
 
 | command | what it does |
 |---|---|
-| `/login` | add or update a provider |
-| `/logout [id]` | clear stored API key for a provider (or pick interactively) |
-| `/auth` | show authentication status for configured providers |
-| `/provider` | switch active provider |
-| `/model [name]` | change model |
-| `/theme` | pick a theme (aurora, sunset, ocean, neon, mono) |
+| `/login` | add a new account or update an existing one (keeps multiple accounts) |
+| `/accounts` | view, switch, add, or remove logged-in accounts (alias: `/provider`) |
+| `/logout [id]` | clear stored API key for an account (or pick interactively) |
+| `/auth` | show authentication status for all configured accounts |
+| `/model [[acct:]name]` | browse models across **all** logged-in accounts together, or set one directly |
+| `/theme` | pick a theme (`aurora`, `tokyo`, `dracula`, `nord`, `sunset`, `ocean`, `neon`, `mono`) |
 | `/system` | edit the system prompt |
 | `/config` | show config file, version, and providers |
 | `/settings` | interactive settings menu (theme, step limit, sampling, auto-approve, auto-update) |
@@ -105,9 +105,18 @@ Every file read and shell execution is protected by a safety gate:
 
 Use `/permissions` to inspect, edit, or reset your allow-list at any time.
 
-## Providers
+## Providers & Multi-Account Support
 
-OpenAI, Anthropic (Claude), Google Antigravity, NVIDIA NIM, Mistral, OpenRouter, Groq, Ollama, or any custom OpenAI-compatible endpoint.
+Google Antigravity (`agy`), Google Gemini (both **Google OAuth via `gemini` CLI** and **AI Studio API Key**), OpenAI, Anthropic (Claude), NVIDIA NIM, Mistral, OpenRouter, Groq, Ollama, or any custom OpenAI-compatible endpoint.
 API keys can be stored in `~/.config/ctv/config.json` (file mode 600) or referenced as `env:VAR_NAME`.
+
+- **Multiple Simultaneous Accounts**: Run `/login` as many times as you like to add multiple accounts (even multiple accounts of the same provider, e.g. `personal` and `work`). For **Google Gemini CLI**, additional Google OAuth accounts automatically get isolated profiles under `~/.config/ctv/profiles/<id>`.
+- **Unified `/model` Catalog**: Running `/model` queries all your logged-in accounts in parallel and shows every account's models in one searchable picker (`<model>  ·  <Account>`). Selecting any model switches to that account and model automatically.
+- **Automatic Quota Failover**: If the active account hits an HTTP `429` / `RESOURCE_EXHAUSTED` / quota limit before streaming starts, `ctv` automatically fails over to your next compatible logged-in account.
+
+### Google Antigravity (`agy`) & Regular Gemini Support
+- **Google Antigravity (`agy`)**: Run `/login` → **Google Antigravity (agy)** to chat using your `agy login` session (shows your signed-in Google email and can launch `agy login` right from `ctv`).
+- **Regular Google Gemini (OAuth & API Key)**: Run `/login` → **Google Gemini (Google OAuth / CLI)** (uses `@google/gemini-cli` with isolated multi-account OAuth profiles) or **Google Gemini (API Key)** (supports AI Studio keys, `GEMINI_API_KEY` / `GOOGLE_API_KEY`, and `ya29.`/`Bearer` OAuth tokens).
+- **Workspace Rules & Skills**: `ctv` automatically discovers project `GEMINI.md`, `AGENTS.md`, `.agents/rules/*.md`, and `.agents/skills/*/SKILL.md` from your current directory up to the Git root.
 
 Adding a provider = one class implementing `IChatProvider` in `Providers.cs`.

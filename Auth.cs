@@ -35,20 +35,58 @@ public static class Auth
 
     public static AuthStatus StatusFor(ProviderConfig p)
     {
+        if (string.Equals(p.Kind, "antigravity", StringComparison.OrdinalIgnoreCase))
+        {
+            var bin = AntigravityCli.ResolveBinary(p);
+            if (!AntigravityCli.IsInstalled(bin))
+                return new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.NotConfigured, "agy cli", false, $"'{bin}' CLI not found on PATH");
+
+            var who = AntigravityCli.GetSignedInAccount(p);
+            return who is not null
+                ? new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.Authenticated, $"agy ({who})", true, $"Signed in as {who}")
+                : new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.NotConfigured, "agy cli", false, "Not signed in — run /login or 'agy login'");
+        }
+
+        if (string.Equals(p.Kind, "gemini-cli", StringComparison.OrdinalIgnoreCase))
+        {
+            var bin = GeminiCli.ResolveBinary(p);
+            if (!GeminiCli.IsInstalled(bin))
+                return new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.NotConfigured, "gemini cli", false, $"'{bin}' CLI not found (npm i -g @google/gemini-cli)");
+
+            bool hasOauth = GeminiCli.HasCachedOAuth(p);
+            var profileSource = string.IsNullOrWhiteSpace(p.ProfileDir) ? "~/.gemini" : $"profile:{Path.GetFileName(p.ProfileDir)}";
+            return hasOauth
+                ? new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.Authenticated, $"oauth ({profileSource})", true, $"Google OAuth ready ({profileSource})")
+                : new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.Authenticated, $"cli ({profileSource})", true, $"Uses '{bin}' CLI ({profileSource})");
+        }
+
         var key = p.ApiKey;
         if (string.IsNullOrEmpty(key))
+        {
+            // Local Ollama / custom localhost OpenAI-compatible servers don't need an API key,
+            // and Gemini can automatically pick up GEMINI_API_KEY / GOOGLE_API_KEY from environment.
+            var resolved = ConfigStore.ResolveKey(p);
+            if (!string.IsNullOrEmpty(resolved))
+                return new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.FromEnvironment, "env:GEMINI/GOOGLE_API_KEY", true, "Key from environment");
+            if (p.Kind == "openai" && (p.BaseUrl.Contains("localhost", StringComparison.OrdinalIgnoreCase) || p.BaseUrl.Contains("127.0.0.1", StringComparison.Ordinal)))
+                return new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.Authenticated, "local", true, "Local endpoint (no key required)");
+
             return new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.NotConfigured, null, false, "No API key configured");
+        }
 
         if (key.StartsWith("env:", StringComparison.OrdinalIgnoreCase))
         {
             var envName = key[4..];
-            var value = Environment.GetEnvironmentVariable(envName);
+            var value = ConfigStore.ResolveKey(p);
             if (string.IsNullOrEmpty(value))
                 return new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.NotConfigured, $"env:{envName}", false, $"Environment variable {envName} is not set");
             return new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.FromEnvironment, $"env:{envName}", true, $"Key from ${envName}");
         }
 
-        return new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.Authenticated, "file", true, "Key stored in config");
+        var src = key.StartsWith("ya29.", StringComparison.Ordinal) || key.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            ? "oauth token"
+            : "file";
+        return new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.Authenticated, src, true, "Key stored in config");
     }
 
     /// <summary>Sign out: clear stored API key for a provider (or all providers if id is null).</summary>

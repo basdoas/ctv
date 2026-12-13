@@ -315,26 +315,78 @@ async Task Send(string text)
 
         try
         {
-            var provider = Providers.Create(pc);
-            await using var e = provider.StreamAsync(history, systemPrompt, cts.Token).GetAsyncEnumerator(cts.Token);
+            var attempts = new List<(ProviderConfig Account, string EffectiveModel)> { (pc, pc.Model) };
+            attempts.AddRange(AccountRouter.GetFailoverCandidates(cfg, pc));
 
-            bool first = true;
-            var clock = Stopwatch.StartNew();
-            long lastPaint = 0;
-            while (await e.MoveNextAsync())
+            Exception? lastError = null;
+            for (int attemptIdx = 0; attemptIdx < attempts.Count; attemptIdx++)
             {
-                answer.Append(e.Current);
-                if (first)
+                var (candidate, effectiveModel) = attempts[attemptIdx];
+                var attemptConfig = candidate.Model == effectiveModel
+                    ? candidate
+                    : new ProviderConfig
+                    {
+                        Id = candidate.Id,
+                        Name = candidate.Name,
+                        Kind = candidate.Kind,
+                        BaseUrl = candidate.BaseUrl,
+                        ApiKey = candidate.ApiKey,
+                        Model = effectiveModel,
+                        ProfileDir = candidate.ProfileDir,
+                        Temperature = candidate.Temperature,
+                        TopP = candidate.TopP,
+                        MaxTokens = candidate.MaxTokens,
+                    };
+
+                try
                 {
-                    VibeScreen.SetBusy("writing");
-                    first = false;
+                    var provider = Providers.Create(attemptConfig);
+                    await using var e = provider.StreamAsync(history, systemPrompt, cts.Token).GetAsyncEnumerator(cts.Token);
+
+                    bool first = true;
+                    var clock = Stopwatch.StartNew();
+                    long lastPaint = 0;
+                    while (await e.MoveNextAsync())
+                    {
+                        answer.Append(e.Current);
+                        if (first)
+                        {
+                            if (attemptIdx > 0)
+                            {
+                                var prevName = pc.Name;
+                                candidate.Model = effectiveModel;
+                                pc = candidate;
+                                cfg.ActiveProvider = candidate.Id;
+                                ConfigStore.Save(cfg);
+                                VibeScreen.RedrawScreen(cfg);
+                                VibeScreen.Flash($"Quota reached on {prevName} → switched to {candidate.Name} ({effectiveModel})", 6000);
+                            }
+                            VibeScreen.SetBusy("writing");
+                            first = false;
+                        }
+                        if (clock.ElapsedMilliseconds - lastPaint >= 50)
+                        {
+                            VibeScreen.UpdateAssistant(live, answer.ToString());
+                            lastPaint = clock.ElapsedMilliseconds;
+                        }
+                    }
+
+                    lastError = null;
+                    break;
                 }
-                if (clock.ElapsedMilliseconds - lastPaint >= 50)
+                catch (Exception ex) when (
+                    ex is not OperationCanceledException &&
+                    answer.Length == 0 &&
+                    attemptIdx < attempts.Count - 1 &&
+                    AccountRouter.IsQuotaOrRateLimitError(ex))
                 {
-                    VibeScreen.UpdateAssistant(live, answer.ToString());
-                    lastPaint = clock.ElapsedMilliseconds;
+                    lastError = ex;
+                    VibeScreen.SetBusy($"quota hit on {candidate.Name}, trying {attempts[attemptIdx + 1].Account.Name}");
                 }
             }
+
+            if (lastError is not null)
+                throw lastError;
         }
         catch (OperationCanceledException)
         {

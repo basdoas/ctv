@@ -189,7 +189,11 @@ public static partial class VibeScreen
                 bool alt = (k.Modifiers & ConsoleModifiers.Alt) != 0;
                 bool shift = (k.Modifiers & ConsoleModifiers.Shift) != 0;
 
-                if (k.Key != ConsoleKey.Tab) tabMatches = null;
+                if (k.Key != ConsoleKey.Tab)
+                {
+                    tabMatches = null;
+                    lock (Gate) _activeTabPick = "";
+                }
 
                 if (k.Key == ConsoleKey.Enter)
                 {
@@ -279,14 +283,24 @@ public static partial class VibeScreen
                             }
                             if (tabMatches is { Count: > 0 })
                             {
-                                tabIdx = (tabIdx + 1) % tabMatches.Count;
+                                int step = shift ? -1 : 1;
+                                tabIdx = tabIdx < 0
+                                    ? (shift ? tabMatches.Count - 1 : 0)
+                                    : (tabIdx + step + tabMatches.Count) % tabMatches.Count;
                                 var pick = tabMatches[tabIdx];
+                                _activeTabPick = pick;
                                 _composer.Replace(tabStart, tabLen, pick);
                                 tabLen = pick.Length;
                             }
                         }
                         DrawNow();
                         continue;
+
+                    case ConsoleKey.K when ctrl:
+                        return "/model";
+
+                    case ConsoleKey.O when ctrl:
+                        return "/settings";
 
                     case ConsoleKey.Escape:
                         lock (Gate) _composer.Clear();
@@ -405,6 +419,15 @@ public static partial class VibeScreen
             var cmds = Commands.Names
                 .Where(n => n.StartsWith(text, StringComparison.OrdinalIgnoreCase))
                 .ToList();
+            foreach (var ext in Extensions.GetAllCommands())
+            {
+                var slashExt = "/" + ext.Name;
+                if (slashExt.StartsWith(text, StringComparison.OrdinalIgnoreCase) &&
+                    !cmds.Contains(slashExt, StringComparer.OrdinalIgnoreCase))
+                {
+                    cmds.Add(slashExt);
+                }
+            }
             return (cmds, 0, text.Length);
         }
 

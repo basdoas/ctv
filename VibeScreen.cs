@@ -61,6 +61,7 @@ public static partial class VibeScreen
     static int _composerScroll;
     static int _layoutW = 40;
     static List<(int Start, int Len)> _rows = new() { (0, 0) };
+    static string _activeTabPick = "";
 
     static string _gradKey = "";
     static string _gradLine = "";
@@ -250,17 +251,39 @@ public static partial class VibeScreen
         lock (Gate) DrawLocked();
     }
 
-    public static string GetGitBranch()
+    public static string GetGitBranch(string? startDir = null)
     {
         try
         {
-            var headFile = Path.Combine(Directory.GetCurrentDirectory(), ".git", "HEAD");
-            if (File.Exists(headFile))
+            var cur = new DirectoryInfo(string.IsNullOrWhiteSpace(startDir) ? Directory.GetCurrentDirectory() : startDir);
+            while (cur is not null)
             {
-                var text = File.ReadAllText(headFile).Trim();
-                if (text.StartsWith("ref: refs/heads/", StringComparison.Ordinal))
-                    return text["ref: refs/heads/".Length..];
-                return text.Length > 7 ? text[..7] : text;
+                var dotGit = Path.Combine(cur.FullName, ".git");
+                string? headFile = null;
+                if (Directory.Exists(dotGit))
+                {
+                    headFile = Path.Combine(dotGit, "HEAD");
+                }
+                else if (File.Exists(dotGit))
+                {
+                    // Git worktree / submodule: .git file points to "gitdir: <path>"
+                    var gitDirLine = File.ReadAllText(dotGit).Trim();
+                    if (gitDirLine.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var gitDir = gitDirLine[7..].Trim();
+                        if (!Path.IsPathRooted(gitDir)) gitDir = Path.GetFullPath(Path.Combine(cur.FullName, gitDir));
+                        headFile = Path.Combine(gitDir, "HEAD");
+                    }
+                }
+
+                if (headFile is not null && File.Exists(headFile))
+                {
+                    var text = File.ReadAllText(headFile).Trim();
+                    if (text.StartsWith("ref: refs/heads/", StringComparison.Ordinal))
+                        return text["ref: refs/heads/".Length..];
+                    return text.Length > 7 ? text[..7] : text;
+                }
+                cur = cur.Parent;
             }
         }
         catch { }
@@ -289,6 +312,7 @@ public static partial class VibeScreen
         int H = Math.Max(12, SafeH());
         var theme = Ui.Get(cfg);
         string accent = Fg(theme.From);
+        string accent2 = Fg(theme.To);
 
         var sb = new StringBuilder(16 * 1024);
         sb.Append("\x1b[?2026h\x1b[?25l"); // synchronized update + hide cursor while painting
@@ -300,21 +324,42 @@ public static partial class VibeScreen
 
         // ── row 1: header ──
         var active = cfg.Active();
-        string model = active is null ? "no provider" : (string.IsNullOrEmpty(active.Model) ? active.Name : active.Model);
+        string acctBadge = active is null ? "" : (cfg.Providers.Count > 1 ? $"{active.Name} · " : "");
+        string model = active is null ? "no account (/login)" : (string.IsNullOrEmpty(active.Model) ? active.Name : active.Model);
         string branch = CachedBranch();
-        string cwd = Path.GetFileName(Directory.GetCurrentDirectory());
+        string cwd = Path.GetFileName(Directory.GetCurrentDirectory().TrimEnd(Path.DirectorySeparatorChar));
+        if (string.IsNullOrEmpty(cwd)) cwd = "/";
+
         string left = " ✦ ctv";
-        string leftTail = " · cool terminal vibe";
-        string right = $"{model}{(branch.Length > 0 ? "  git:" + branch : "")}  ▸ {cwd} ";
+        string leftTail = $" v{Updater.CurrentVersion}";
+        string rightPlain = $"{acctBadge}{model}{(branch.Length > 0 ? "  ⎇ " + branch : "")}  ▸ {cwd} ";
         int room = W - 1 - AnsiText.Width(left) - AnsiText.Width(leftTail);
-        if (room < 12)
+        if (room < 16)
         {
             leftTail = "";
             room = W - 1 - AnsiText.Width(left);
         }
-        right = AnsiText.Truncate(right, Math.Max(0, room));
-        int gap = Math.Max(1, W - 1 - AnsiText.Width(left) - AnsiText.Width(leftTail) - AnsiText.Width(right));
-        sb.Append($"\x1b[1;1H{accent}{Bold}{left}{Reset}{Dim}{leftTail}{Reset}{new string(' ', gap)}{Dim}{right}{Reset}\x1b[K");
+
+        string rightStyled;
+        int rightWidth;
+        if (AnsiText.Width(rightPlain) <= room)
+        {
+            var sbRight = new StringBuilder();
+            if (acctBadge.Length > 0) sbRight.Append(Dim).Append(acctBadge).Append(Reset);
+            sbRight.Append(accent).Append(Bold).Append(model).Append(Reset);
+            if (branch.Length > 0) sbRight.Append("  ").Append(accent2).Append("⎇ ").Append(branch).Append(Reset);
+            sbRight.Append("  ").Append(Dim).Append("▸ ").Append(cwd).Append(' ').Append(Reset);
+            rightStyled = sbRight.ToString();
+            rightWidth = AnsiText.Width(rightPlain);
+        }
+        else
+        {
+            string trunc = AnsiText.Truncate(rightPlain, Math.Max(0, room));
+            rightStyled = $"{Dim}{trunc}{Reset}";
+            rightWidth = AnsiText.Width(trunc);
+        }
+        int gap = Math.Max(1, W - 1 - AnsiText.Width(left) - AnsiText.Width(leftTail) - rightWidth);
+        sb.Append($"\x1b[1;1H{accent}{Bold}{left}{Reset}{Dim}{leftTail}{Reset}{new string(' ', gap)}{rightStyled}\x1b[K");
 
         // ── row 2: gradient divider ──
         sb.Append($"\x1b[2;1H{Gradient(W, theme)}");
@@ -369,8 +414,12 @@ public static partial class VibeScreen
             }
         }
 
-        // ── prompt box ──
+        // ── prompt box (mode-aware border & glyph) ──
         int boxTop = 3 + tHeight;
+        bool isCmdMode = !_busy && text.StartsWith('/');
+        bool isShellMode = !_busy && text.StartsWith('!');
+        string boxBorder = isShellMode ? Yellow : isCmdMode ? accent2 : accent;
+
         string title;
         string titleStyle;
         if (_busy)
@@ -379,13 +428,24 @@ public static partial class VibeScreen
             title = $" {Spin[_frame % Spin.Length]} {_busyText}… {secs}s · Esc to cancel ";
             titleStyle = Yellow;
         }
+        else if (isCmdMode)
+        {
+            title = " ⌘ Command · Tab complete · Enter run ";
+            titleStyle = accent2 + Bold;
+        }
+        else if (isShellMode)
+        {
+            title = " $ Shell · !cmd  [two spaces + question] ";
+            titleStyle = Yellow + Bold;
+        }
         else
         {
-            title = " Prompt · @ file · ! shell · / command ";
+            string lineHint = crows.Count > 1 ? $" · {crows.Count} lines" : "";
+            title = $" Prompt · @ file · ! shell · / command{lineHint} ";
             titleStyle = Bold;
         }
         int dashes = Math.Max(1, W - 3 - AnsiText.Width(title));
-        sb.Append($"\x1b[{boxTop};1H{accent}╭─{Reset}{titleStyle}{title}{Reset}{accent}{new string('─', dashes)}╮{Reset}");
+        sb.Append($"\x1b[{boxTop};1H{boxBorder}╭─{Reset}{titleStyle}{title}{Reset}{boxBorder}{new string('─', dashes)}╮{Reset}");
 
         for (int r = 0; r < visRows; r++)
         {
@@ -395,7 +455,7 @@ public static partial class VibeScreen
             int shownW;
             if (text.Length == 0 && r == 0)
             {
-                const string ph = "Ask anything · / for commands · @ to attach a file";
+                const string ph = "Ask anything · / commands · @ attach file · Ctrl+K switch model";
                 shown = $"{Dim}{AnsiText.Truncate(ph, innerW)}{Reset}";
                 shownW = AnsiText.Width(AnsiText.Truncate(ph, innerW));
             }
@@ -405,17 +465,23 @@ public static partial class VibeScreen
                 shown = seg;
                 shownW = AnsiText.Width(seg);
             }
-            string glyph = rowIdx == 0 ? $"{accent}{Bold}❯{Reset}" : " ";
-            sb.Append($"\x1b[{row};1H{accent}│{Reset} {glyph} {shown}{new string(' ', Math.Max(0, innerW - shownW))} {accent}│{Reset}");
+            string glyph = rowIdx == 0
+                ? (isShellMode ? $"{Yellow}{Bold}${Reset}" : isCmdMode ? $"{accent2}{Bold}⌘{Reset}" : $"{accent}{Bold}❯{Reset}")
+                : $"{Dim}·{Reset}";
+            sb.Append($"\x1b[{row};1H{boxBorder}│{Reset} {glyph} {shown}{new string(' ', Math.Max(0, innerW - shownW))} {boxBorder}│{Reset}");
         }
 
-        sb.Append($"\x1b[{boxTop + boxH - 1};1H{accent}╰{new string('─', W - 2)}╯{Reset}");
+        sb.Append($"\x1b[{boxTop + boxH - 1};1H{boxBorder}╰{new string('─', W - 2)}╯{Reset}");
 
         // ── footer ──
-        sb.Append(BuildFooter(cfg, W, H, text));
+        sb.Append(BuildFooter(cfg, W, H, text, accent, accent2));
+
+        // ── floating autocomplete palette (drawn above prompt box when typing /cmd or @file) ──
+        var modal = _modal;
+        if (modal is null && _composerActive && !_busy)
+            RenderCompletionPopup(sb, W, boxTop, text, _composer.Cursor, accent, accent2);
 
         // ── modal on top ──
-        var modal = _modal;
         if (modal is not null) modal.Render(sb, W, H, accent);
 
         // ── cursor ──
@@ -442,34 +508,123 @@ public static partial class VibeScreen
         }
     }
 
-    static string BuildFooter(AppConfig cfg, int W, int H, string text)
+    static void RenderCompletionPopup(StringBuilder sb, int W, int boxTop, string text, int cursor, string accent, string accent2)
+    {
+        bool isSlash = text.StartsWith('/') && !text.Contains(' ') && !text.Contains('\n');
+        List<(string Item, string Desc)> items = new();
+
+        if (isSlash)
+        {
+            foreach (var cmd in Commands.Names)
+            {
+                if (cmd.StartsWith(text, StringComparison.OrdinalIgnoreCase))
+                    items.Add((cmd, Commands.Describe(cmd)));
+            }
+            foreach (var ext in Extensions.GetAllCommands())
+            {
+                var slashExt = "/" + ext.Name;
+                if (slashExt.StartsWith(text, StringComparison.OrdinalIgnoreCase) &&
+                    !items.Any(x => string.Equals(x.Item, slashExt, StringComparison.OrdinalIgnoreCase)))
+                {
+                    items.Add((slashExt, string.IsNullOrWhiteSpace(ext.Description) ? ext.ShellCommand : ext.Description));
+                }
+            }
+        }
+        else
+        {
+            int at = text.Length == 0 ? -1 : text.LastIndexOf('@', Math.Max(0, cursor - 1));
+            if (at >= 0 && at < cursor && (at == 0 || char.IsWhiteSpace(text[at - 1])))
+            {
+                string partial = text.Substring(at + 1, cursor - at - 1);
+                if (!partial.Any(char.IsWhiteSpace) && partial.Length > 0)
+                {
+                    foreach (var pm in PathMatches(partial).Take(8))
+                        items.Add((pm, pm.EndsWith('/') ? "folder" : "file"));
+                }
+            }
+        }
+
+        if (items.Count == 0) return;
+
+        int maxRows = Math.Min(items.Count, Math.Min(7, Math.Max(1, boxTop - 5)));
+        if (maxRows <= 0) return;
+
+        int selIdx = 0;
+        if (_activeTabPick.Length > 0)
+        {
+            int found = items.FindIndex(x => string.Equals(x.Item, _activeTabPick, StringComparison.OrdinalIgnoreCase));
+            if (found >= 0) selIdx = found;
+        }
+        int startIdx = Math.Clamp(selIdx - maxRows / 2, 0, Math.Max(0, items.Count - maxRows));
+
+        int popW = Math.Clamp(68, 34, Math.Max(34, W - 6));
+        int innerW = popW - 4;
+        int popH = maxRows + 2;
+        int topRow = Math.Max(3, boxTop - popH);
+        int col = 3;
+
+        string hdr = isSlash
+            ? $" Commands ({items.Count}) · Tab / Shift+Tab "
+            : $" Files ({items.Count}) · Tab to insert ";
+        int dashes = Math.Max(1, popW - 3 - AnsiText.Width(hdr));
+        sb.Append($"\x1b[{topRow};{col}H{accent2}╭─{Bold}{hdr}{Reset}{accent2}{new string('─', dashes)}╮{Reset}");
+
+        int cmdColW = Math.Clamp(items.Skip(startIdx).Take(maxRows).Max(x => AnsiText.Width(x.Item)) + 2, 10, 22);
+        for (int i = 0; i < maxRows; i++)
+        {
+            var (item, desc) = items[startIdx + i];
+            bool active = (startIdx + i) == selIdx;
+            string leftPart = item.PadRight(cmdColW);
+            if (AnsiText.Width(leftPart) > cmdColW)
+                leftPart = AnsiText.Truncate(item, cmdColW);
+
+            int descAvail = Math.Max(4, innerW - 2 - AnsiText.Width(leftPart));
+            string descPart = AnsiText.Truncate(desc, descAvail);
+            int pad = Math.Max(0, innerW - 2 - AnsiText.Width(leftPart) - AnsiText.Width(descPart));
+
+            string rowContent = active
+                ? $"{accent}▸ {Bold}{leftPart}{Reset}{Dim}{descPart}{Reset}{new string(' ', pad)}"
+                : $"  {leftPart}{Dim}{descPart}{Reset}{new string(' ', pad)}";
+            sb.Append($"\x1b[{topRow + 1 + i};{col}H{accent2}│{Reset} {rowContent} {accent2}│{Reset}");
+        }
+
+        sb.Append($"\x1b[{topRow + popH - 1};{col}H{accent2}╰{new string('─', popW - 2)}╯{Reset}");
+    }
+
+    static string BuildFooter(AppConfig cfg, int W, int H, string text, string accent, string accent2)
     {
         if (_flash.Length > 0)
-            return $"\x1b[{H};1H {Yellow}{AnsiText.Truncate(_flash, W - 3)}{Reset}\x1b[K";
+            return $"\x1b[{H};1H {Yellow}{Bold}✦{Reset} {Yellow}{AnsiText.Truncate(_flash, W - 5)}{Reset}\x1b[K";
 
         string plain;
         if (!_follow)
-            plain = " ↑ scrolled · PgDn or Ctrl+End to follow the conversation";
-        else if (_composerActive && text.StartsWith('/') && !text.Contains(' ') && !text.Contains('\n'))
-        {
-            var matches = Commands.Names
-                .Where(n => n.StartsWith(text, StringComparison.OrdinalIgnoreCase))
-                .Take(10).ToList();
-            plain = matches.Count > 0
-                ? " " + string.Join("  ", matches) + "   (Tab completes)"
-                : " no matching command · /help lists them";
-        }
+            plain = " ↑ scrolled · PgDn or Ctrl+End to jump to bottom";
         else
-            plain = " Enter send · Alt+Enter newline · PgUp/PgDn scroll · Ctrl+C quit";
+            plain = " Enter send · Alt+Enter newline · Ctrl+K models · Ctrl+O settings";
 
         int pendingTodos = Todos.Current.Count(t => !t.IsDone);
-        string todoPlain = pendingTodos > 0 ? $"todos: {pendingTodos} pending" : "";
-        string rightPlain = cfg.AutoApprove ? "auto-approve: on" : "auto-approve: off";
+        string todoPlain = pendingTodos > 0 ? $"☐ {pendingTodos} todo{(pendingTodos == 1 ? "" : "s")}" : "";
+        string autoPlain = cfg.AutoApprove ? "⚡ auto-approve" : "🛡 gated";
+        string ctxPlain = cfg.MaxContextTokens > 0
+            ? $"ctx {Tokenizer.Format(_lastTokenCount)}/{Tokenizer.Format(cfg.MaxContextTokens)}"
+            : $"ctx {Tokenizer.Format(_lastTokenCount)}";
+
+        var segsPlain = new List<string> { autoPlain };
+        if (todoPlain.Length > 0) segsPlain.Add(todoPlain);
+        segsPlain.Add(ctxPlain);
+
+        string rightPlain = string.Join("  ·  ", segsPlain);
+        int rightW = AnsiText.Width(rightPlain);
+
+        string ctxColor = cfg.MaxContextTokens > 0 && _lastTokenCount > cfg.MaxContextTokens * 85 / 100
+            ? Yellow
+            : Dim;
+        var sbRight = new StringBuilder();
+        sbRight.Append(cfg.AutoApprove ? Green : Dim).Append(autoPlain).Append(Reset);
         if (todoPlain.Length > 0)
-            rightPlain = $"{rightPlain}  ·  {todoPlain}";
-        rightPlain = $"{rightPlain}  ·  tokens: {Tokenizer.Format(_lastTokenCount)}";
-        string rightStyled = cfg.AutoApprove ? $"{Green}{rightPlain}{Reset}" : $"{Dim}{rightPlain}{Reset}";
-        int rightW = rightPlain.Length;
+            sbRight.Append(Dim).Append("  ·  ").Append(Reset).Append(accent2).Append(todoPlain).Append(Reset);
+        sbRight.Append(Dim).Append("  ·  ").Append(Reset).Append(ctxColor).Append(ctxPlain).Append(Reset);
+        string rightStyled = sbRight.ToString();
 
         int avail = W - 1 - rightW - 2;
         if (avail < 12)

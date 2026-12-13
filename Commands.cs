@@ -17,10 +17,45 @@ public static class Commands
     /// <summary>Every slash command (used for Tab completion and the footer hints).</summary>
     public static readonly string[] Names =
     {
-        "/help", "/login", "/logout", "/signout", "/provider", "/model", "/theme", "/system", "/config", "/permissions",
+        "/help", "/login", "/logout", "/signout", "/accounts", "/provider", "/model", "/theme", "/system", "/config", "/permissions",
         "/trust", "/todos", "/memories", "/mcp", "/skills", "/extensions", "/marketplace",
         "/save", "/load", "/sessions", "/delete-session", "/questions", "/artifacts", "/auth",
         "/settings", "/update", "/clear", "/quit", "/vibe", "/easter",
+    };
+
+    /// <summary>Short one-line description for the floating command autocomplete popup.</summary>
+    public static string Describe(string cmd) => cmd.ToLowerInvariant() switch
+    {
+        "/help" => "show all commands and keyboard shortcuts",
+        "/login" => "add a new account or update an existing one",
+        "/accounts" or "/provider" => "switch, add, or remove logged-in accounts",
+        "/model" => "browse models across ALL logged-in accounts",
+        "/auth" => "check authentication status of all accounts",
+        "/logout" or "/signout" => "clear stored API key for an account",
+        "/theme" => "live-preview and switch color themes",
+        "/settings" => "open interactive preferences menu (Ctrl+O)",
+        "/system" => "edit the base system prompt",
+        "/config" => "show config path, version, and accounts",
+        "/permissions" => "manage safety allow-list & auto-approve",
+        "/trust" => "manage trusted folders outside working dir",
+        "/todos" => "view and manage session todo items",
+        "/memories" => "manage persistent cross-session memories",
+        "/mcp" => "add, toggle, or reload MCP tool servers",
+        "/skills" => "list or remove installed Agent Skills",
+        "/extensions" => "list custom slash command extensions",
+        "/marketplace" => "install plugins, MCP servers, and skills",
+        "/artifacts" => "browse and copy code blocks from last reply",
+        "/questions" => "answer pending clarifying questions",
+        "/save" => "save conversation to a named session",
+        "/load" => "load a previously saved conversation",
+        "/sessions" => "list all saved conversations",
+        "/delete-session" => "delete a saved conversation",
+        "/update" => "check GitHub and update ctv now",
+        "/clear" => "clear transcript and session approvals",
+        "/quit" => "exit ctv",
+        "/vibe" => "display the gradient ctv banner",
+        "/easter" => "discover hidden easter egg commands",
+        _ => "custom extension command",
     };
 
     /// <summary>
@@ -49,20 +84,22 @@ public static class Commands
                 break;
 
             case "/provider":
-                SwitchProvider(cfg);
+            case "/accounts":
+            case "/account":
+                ManageAccounts(cfg, arg);
                 break;
 
             case "/model":
                 {
-                    var p = cfg.Active();
-                    if (p is null) { AnsiConsole.MarkupLine("[red]No provider yet.[/] Use /login"); break; }
+                    if (cfg.Providers.Count == 0) { AnsiConsole.MarkupLine("[red]No account configured yet.[/] Use /login"); break; }
                     if (arg.Length > 0)
                     {
-                        p.Model = arg;
-                        ConfigStore.Save(cfg);
-                        AnsiConsole.MarkupLine($"Model set to [bold]{Markup.Escape(p.Model)}[/]");
+                        SetModelFromArg(arg, cfg);
                     }
-                    else PickModel(p, cfg);
+                    else
+                    {
+                        PickModelAllAccounts(cfg);
+                    }
                     break;
                 }
 
@@ -418,11 +455,11 @@ public static class Commands
     static void ShowHelp()
     {
         var t = new Table().RoundedBorder().AddColumn("command").AddColumn("what it does");
-        t.AddRow("/login", "add or update a provider (OpenAI, Claude, Gemini, NVIDIA, Mistral, Ollama, custom...)");
-        t.AddRow("/logout [[id]]", "clear stored API key for a provider (or pick interactively)");
-        t.AddRow("/auth", "show authentication status for all configured providers");
-        t.AddRow("/provider", "switch the active provider");
-        t.AddRow("/model [[name]]", "browse the provider's models, or set one directly: /model name");
+        t.AddRow("/login", "add a new account or update an existing one (Antigravity, Gemini OAuth/Key, OpenAI, Claude, NIM...)");
+        t.AddRow("/accounts", "view, switch, add, or remove logged-in accounts (alias: /provider)");
+        t.AddRow("/logout [[id]]", "clear stored API key for an account (or pick interactively)");
+        t.AddRow("/auth", "show authentication status for all configured accounts");
+        t.AddRow("/model [[acct:]name]", "browse models across ALL logged-in accounts, or set one directly");
         t.AddRow("/theme", "pick a color theme");
         t.AddRow("/system", "edit the system prompt");
         t.AddRow("/config", "show config file, version, and configured providers");
@@ -446,7 +483,7 @@ public static class Commands
         t.AddRow("/quit", "exit");
         AnsiConsole.Write(t);
         AnsiConsole.MarkupLine("[dim]@path  attach a file          !command  run a shell command (add two spaces + a question to ask about it)[/]");
-        AnsiConsole.MarkupLine("[dim]Alt+Enter  new line · PgUp/PgDn  scroll · Tab  complete · Esc  cancel a running answer · Ctrl+C twice  quit[/]");
+        AnsiConsole.MarkupLine("[dim]Alt+Enter  new line · Tab/Shift+Tab  complete · Ctrl+K  models · Ctrl+O  settings · Esc  cancel · Ctrl+C×2  quit[/]");
     }
 
     public static void AddProvider(AppConfig cfg)
@@ -455,94 +492,419 @@ public static class Commands
         var choice = Ui.Choose("Choose a provider", Presets.All.Select(x => x.Name).Append(custom));
         var preset = Presets.All.FirstOrDefault(x => x.Name == choice);
 
-        var pc = new ProviderConfig();
+        ProviderConfig? updating = null;
+        if (preset is not null)
+        {
+            var existingSame = cfg.Providers
+                .Where(p => string.Equals(p.Kind, preset.Kind, StringComparison.OrdinalIgnoreCase) &&
+                            (preset.Kind != "openai" || string.Equals(p.BaseUrl, preset.BaseUrl, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+            if (existingSame.Count > 0)
+            {
+                const string addNew = "+ Add as a new account (keep existing accounts)";
+                var accountChoices = new List<string> { addNew };
+                accountChoices.AddRange(existingSame.Select(p => $"Update existing: {p.Name} [{p.Id}]"));
+                var modePick = Ui.Choose($"{preset.Name} — add another account or update?", accountChoices);
+                if (modePick != addNew)
+                {
+                    int idx = accountChoices.IndexOf(modePick) - 1;
+                    if (idx >= 0 && idx < existingSame.Count)
+                        updating = existingSame[idx];
+                }
+            }
+        }
+
+        var pc = updating ?? new ProviderConfig();
         if (preset is null)
         {
-            pc.Id = Ui.Ask("Short id (e.g. mylab)");
-            pc.Name = pc.Id;
+            var rawId = Ui.Ask("Account id (e.g. mylab)");
+            var (id, name) = updating is not null
+                ? (updating.Id, updating.Name)
+                : AccountRouter.AllocateAccountIdentity(cfg, rawId, rawId, null);
+            pc.Id = id;
+            pc.Name = name;
             pc.Kind = "openai";
-            pc.BaseUrl = Ui.Ask("Base URL (e.g. http://localhost:8000/v1)");
-            pc.Model = Ui.Ask("Model");
+            pc.BaseUrl = Ui.Ask("Base URL (e.g. http://localhost:8000/v1)", pc.BaseUrl);
+            pc.Model = Ui.Ask("Model", pc.Model);
+            pc.ApiKey = Ui.Ask("API key (or env:VAR_NAME)", secret: true, allowEmpty: true);
         }
         else
         {
-            pc.Id = preset.Id;
-            pc.Name = preset.Name;
+            if (updating is null)
+            {
+                bool alreadyHasOne = cfg.Providers.Any(p =>
+                    string.Equals(p.Kind, preset.Kind, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(p.BaseUrl, preset.BaseUrl, StringComparison.OrdinalIgnoreCase));
+                var labelPrompt = alreadyHasOne
+                    ? "Account label (e.g. work, personal, account-2)"
+                    : "Account label (optional, e.g. personal or work — blank for default)";
+                var label = Ui.Ask(labelPrompt, allowEmpty: true);
+                var (id, name) = AccountRouter.AllocateAccountIdentity(cfg, preset.Id, preset.Name, label);
+                pc.Id = id;
+                pc.Name = name;
+            }
             pc.Kind = preset.Kind;
             pc.BaseUrl = preset.BaseUrl;
-            pc.Model = Ui.Ask("Model", preset.Model);
-        }
 
-        if (preset is null || preset.KeyEnv is not null)
-        {
-            var env = preset?.KeyEnv;
-            if (env is not null && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(env)))
+            if (preset.Kind == "antigravity")
             {
-                AnsiConsole.MarkupLine($"[green]Found ${env} in your environment - using it.[/]");
-                pc.ApiKey = "env:" + env;
+                ConfigureAntigravityAccount(pc, preset);
+            }
+            else if (preset.Kind == "gemini-cli")
+            {
+                ConfigureGeminiCliAccount(pc, preset, cfg, isNewAdditionalAccount: updating is null && cfg.Providers.Any(x => x.Kind == "gemini-cli"));
             }
             else
             {
-                pc.ApiKey = Ui.Ask("API key (or env:VAR_NAME)", secret: true, allowEmpty: true);
+                pc.Model = Ui.Ask("Model", string.IsNullOrEmpty(pc.Model) ? preset.Model : pc.Model);
+                if (preset.KeyEnv is not null)
+                {
+                    bool envAlreadyUsedByAnother = cfg.Providers.Any(p =>
+                        p.Id != pc.Id && string.Equals(p.ApiKey, "env:" + preset.KeyEnv, StringComparison.OrdinalIgnoreCase));
+
+                    var detectedEnv = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(preset.KeyEnv))
+                        ? preset.KeyEnv
+                        : (preset.Kind == "gemini" && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GOOGLE_API_KEY"))
+                            ? "GOOGLE_API_KEY"
+                            : null);
+
+                    if (detectedEnv is not null && !envAlreadyUsedByAnother && updating is null)
+                    {
+                        var useEnv = Ui.Choose($"Found ${detectedEnv} in your environment:",
+                            new[] { $"Use ${detectedEnv}", "Enter a different API key / OAuth token" });
+                        if (useEnv.StartsWith("Use ", StringComparison.Ordinal))
+                            pc.ApiKey = "env:" + detectedEnv;
+                        else
+                            pc.ApiKey = Ui.Ask("API key (or env:VAR_NAME)", secret: true, allowEmpty: true);
+                    }
+                    else
+                    {
+                        var promptLabel = preset.Kind == "gemini"
+                            ? "Gemini API key, Bearer/ya29 OAuth token, or env:VAR_NAME"
+                            : "API key (or env:VAR_NAME)";
+                        pc.ApiKey = Ui.Ask(promptLabel, secret: true, allowEmpty: true);
+                    }
+                }
             }
         }
 
-        cfg.Providers.RemoveAll(x => x.Id == pc.Id);
-        cfg.Providers.Add(pc);
+        if (updating is null)
+        {
+            cfg.Providers.RemoveAll(x => x.Id == pc.Id);
+            cfg.Providers.Add(pc);
+        }
         cfg.ActiveProvider = pc.Id;
         ConfigStore.Save(cfg);
-        AnsiConsole.MarkupLine($"[green]Saved.[/] Active provider: [bold]{Markup.Escape(pc.Name)}[/] / {Markup.Escape(pc.Model)}");
-        AnsiConsole.MarkupLine("[dim]tip: /model lists the models your provider currently offers[/]");
+        VibeScreen.RedrawScreen(cfg);
+        AnsiConsole.MarkupLine($"[green]Saved.[/] Active account: [bold]{Markup.Escape(pc.Name)}[/] / {Markup.Escape(pc.Model)} ([dim]{cfg.Providers.Count} account(s) configured[/])");
+        AnsiConsole.MarkupLine("[dim]tip: /model shows models across ALL your logged-in accounts · /accounts manages accounts[/]");
     }
 
-    static void PickModel(ProviderConfig p, AppConfig cfg)
+    static void ConfigureAntigravityAccount(ProviderConfig pc, Preset preset)
     {
-        List<string> models;
+        if (!AntigravityCli.IsInstalled(pc.BaseUrl))
+        {
+            AnsiConsole.MarkupLine("[yellow]Antigravity CLI ('agy') was not found on PATH. Install it and run 'agy login' before chatting.[/]");
+            pc.Model = Ui.Ask("Model", string.IsNullOrEmpty(pc.Model) ? preset.Model : pc.Model);
+            return;
+        }
+
+        var who = AntigravityCli.GetSignedInAccount(pc);
+        if (who is not null)
+        {
+            const string keepCurrent = "Use current signed-in account";
+            const string switchAcct = "Sign in / switch Google account now (agy login)";
+            var pick = Ui.Choose($"Antigravity CLI is signed in as {who}", new[] { $"{keepCurrent} ({who})", switchAcct });
+            if (pick == switchAcct)
+            {
+                AntigravityCli.RunInteractiveLogin(pc);
+                VibeScreen.RedrawScreen(ConfigStore.Load());
+                who = AntigravityCli.GetSignedInAccount(pc);
+            }
+        }
+        else
+        {
+            var signInNow = Ui.Choose("Antigravity CLI is not signed in yet",
+                new[] { "Sign in with browser now (agy login)", "Sign in with URL/code (--no-browser)", "Skip sign-in for now" });
+            if (signInNow.StartsWith("Sign in with browser", StringComparison.Ordinal))
+                AntigravityCli.RunInteractiveLogin(pc, noBrowser: false);
+            else if (signInNow.StartsWith("Sign in with URL", StringComparison.Ordinal))
+                AntigravityCli.RunInteractiveLogin(pc, noBrowser: true);
+            who = AntigravityCli.GetSignedInAccount(pc);
+        }
+
+        if (who is not null)
+            AnsiConsole.MarkupLine($"[green]Antigravity account ready:[/] [bold]{Markup.Escape(who)}[/]");
+
+        List<string> agyModels;
         try
         {
-            models = Ui.Busy("fetching models", () => Providers.ListModelsAsync(p).GetAwaiter().GetResult());
+            agyModels = Ui.Busy("fetching Antigravity models", () => AntigravityCli.ListModelsAsync(pc).GetAwaiter().GetResult());
         }
-        catch (Exception ex)
+        catch
         {
-            var msg = ex.Message.Length > 200 ? ex.Message[..200] + "…" : ex.Message;
-            AnsiConsole.MarkupLine($"[yellow]Couldn't list models:[/] {Markup.Escape(msg)}");
-            models = new List<string>();
+            agyModels = new List<string>();
         }
 
-        string chosen = models.Count == 0
-            ? Ui.Ask("Model", p.Model)
-            : Ui.Choose($"Model for {p.Name}", models);
-
-        p.Model = chosen;
-        ConfigStore.Save(cfg);
-        AnsiConsole.MarkupLine($"Model set to [bold]{Markup.Escape(p.Model)}[/]");
+        pc.Model = agyModels.Count > 0
+            ? Ui.Choose("Default model for this Antigravity account", agyModels)
+            : Ui.Ask("Model", string.IsNullOrEmpty(pc.Model) ? preset.Model : pc.Model);
     }
 
-    static void SwitchProvider(AppConfig cfg)
+    static void ConfigureGeminiCliAccount(ProviderConfig pc, Preset preset, AppConfig cfg, bool isNewAdditionalAccount)
     {
-        const string add = "+ add a provider";
-        if (cfg.Providers.Count == 0) { AddProvider(cfg); return; }
-        var choice = Ui.Choose("Active provider", cfg.Providers.Select(p => p.Name).Append(add));
-        if (choice == add) { AddProvider(cfg); return; }
-        cfg.ActiveProvider = cfg.Providers.First(p => p.Name == choice).Id;
+        // Isolate additional Google OAuth accounts in ~/.config/ctv/profiles/<id> so multiple Google accounts coexist!
+        if (isNewAdditionalAccount && string.IsNullOrWhiteSpace(pc.ProfileDir))
+        {
+            pc.ProfileDir = GeminiCli.ProfileDirFor(pc.Id);
+        }
+        else if (string.IsNullOrWhiteSpace(pc.ProfileDir))
+        {
+            const string shared = "Use default ~/.gemini Google login";
+            const string isolated = "Create an isolated Google account profile (for multi-account OAuth)";
+            var profPick = Ui.Choose("Google OAuth profile storage", new[] { shared, isolated });
+            if (profPick == isolated)
+                pc.ProfileDir = GeminiCli.ProfileDirFor(pc.Id);
+        }
+
+        if (!GeminiCli.IsInstalled(pc.BaseUrl))
+        {
+            AnsiConsole.MarkupLine("[yellow]Google Gemini CLI ('gemini') is not installed yet.[/]");
+            AnsiConsole.MarkupLine("[dim]Install with: npm install -g @google/gemini-cli  (or add a Google Gemini API Key account via /login)[/]");
+        }
+        else if (!GeminiCli.HasCachedOAuth(pc))
+        {
+            var loginPick = Ui.Choose("Sign in to Google Gemini CLI now?",
+                new[] { "Sign in with Google now (launches gemini OAuth)", "Skip for now" });
+            if (loginPick.StartsWith("Sign in", StringComparison.Ordinal))
+            {
+                GeminiCli.RunInteractiveLogin(pc);
+                VibeScreen.RedrawScreen(cfg);
+            }
+        }
+        else
+        {
+            AnsiConsole.MarkupLine("[green]Found cached Google OAuth credentials for this profile.[/]");
+        }
+
+        pc.Model = Ui.Choose("Default model for this Gemini OAuth account", GeminiCli.DefaultModels);
+    }
+
+    static void SetModelFromArg(string arg, AppConfig cfg)
+    {
+        // Supports "/model <account>:<model>" or "/model <model>"
+        var colon = arg.IndexOf(':');
+        if (colon > 0)
+        {
+            var acctQuery = arg[..colon].Trim();
+            var modelName = arg[(colon + 1)..].Trim();
+            var match = cfg.Providers.FirstOrDefault(p =>
+                string.Equals(p.Id, acctQuery, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(p.Name, acctQuery, StringComparison.OrdinalIgnoreCase));
+
+            if (match is not null && modelName.Length > 0)
+            {
+                match.Model = modelName;
+                cfg.ActiveProvider = match.Id;
+                ConfigStore.Save(cfg);
+                VibeScreen.RedrawScreen(cfg);
+                AnsiConsole.MarkupLine($"Active model set to [bold]{Markup.Escape(match.Model)}[/] via [bold]{Markup.Escape(match.Name)}[/]");
+                return;
+            }
+        }
+
+        var active = cfg.Active();
+        if (active is null)
+        {
+            AnsiConsole.MarkupLine("[red]No active account.[/] Use /login");
+            return;
+        }
+        active.Model = arg.Trim();
         ConfigStore.Save(cfg);
-        AnsiConsole.MarkupLine($"Active provider: [bold]{Markup.Escape(choice)}[/]");
+        VibeScreen.RedrawScreen(cfg);
+        AnsiConsole.MarkupLine($"Model set to [bold]{Markup.Escape(active.Model)}[/] ([dim]{Markup.Escape(active.Name)}[/])");
+    }
+
+    /// <summary>Unified /model picker: fetches and shows models from ALL configured accounts simultaneously.</summary>
+    static void PickModelAllAccounts(AppConfig cfg)
+    {
+        var (entries, warnings) = Ui.Busy(
+            $"fetching models from {cfg.Providers.Count} account(s)",
+            () => AccountRouter.ListAllAccountModelsAsync(cfg).GetAwaiter().GetResult());
+
+        foreach (var w in warnings)
+            AnsiConsole.MarkupLine($"[yellow]Note:[/] [dim]{Markup.Escape(w)}[/]");
+
+        const string customOption = "+ Type a custom model name…";
+        if (entries.Count == 0)
+        {
+            var p = cfg.Active()!;
+            p.Model = Ui.Ask($"Model for {p.Name}", p.Model);
+            ConfigStore.Save(cfg);
+            VibeScreen.RedrawScreen(cfg);
+            AnsiConsole.MarkupLine($"Model set to [bold]{Markup.Escape(p.Model)}[/] ([dim]{Markup.Escape(p.Name)}[/])");
+            return;
+        }
+
+        var labels = new List<string>(entries.Count + 1);
+        var map = new Dictionary<string, AccountModelEntry>(StringComparer.Ordinal);
+        foreach (var e in entries)
+        {
+            var label = e.DisplayLabel;
+            // Ensure unique display labels even if two accounts happens to share a Name
+            if (map.ContainsKey(label))
+                label = $"{e.Model}  ·  {e.Account.Name} [{e.Account.Id}]";
+            labels.Add(label);
+            map[label] = e;
+        }
+        labels.Add(customOption);
+
+        var title = cfg.Providers.Count > 1
+            ? $"Select model across {cfg.Providers.Count} accounts (type to filter)"
+            : $"Model for {cfg.Active()?.Name}";
+        var chosen = Ui.Choose(title, labels);
+
+        if (chosen == customOption)
+        {
+            var targetAccount = cfg.Providers.Count > 1
+                ? PickAccount(cfg, "Which account should use the custom model?")
+                : cfg.Active()!;
+            targetAccount.Model = Ui.Ask($"Model for {targetAccount.Name}", targetAccount.Model);
+            cfg.ActiveProvider = targetAccount.Id;
+            ConfigStore.Save(cfg);
+            VibeScreen.RedrawScreen(cfg);
+            AnsiConsole.MarkupLine($"Active model: [bold]{Markup.Escape(targetAccount.Model)}[/] via [bold]{Markup.Escape(targetAccount.Name)}[/]");
+            return;
+        }
+
+        var picked = map[chosen];
+        picked.Account.Model = picked.Model;
+        cfg.ActiveProvider = picked.Account.Id;
+        ConfigStore.Save(cfg);
+        VibeScreen.RedrawScreen(cfg);
+        AnsiConsole.MarkupLine($"Active model: [bold]{Markup.Escape(picked.Model)}[/] via [bold]{Markup.Escape(picked.Account.Name)}[/]");
+    }
+
+    static ProviderConfig PickAccount(AppConfig cfg, string title)
+    {
+        var labels = cfg.Providers.Select(p => $"{p.Name} [{p.Id}]").ToList();
+        var pick = Ui.Choose(title, labels);
+        int idx = labels.IndexOf(pick);
+        return cfg.Providers[Math.Max(0, idx)];
+    }
+
+    static void ManageAccounts(AppConfig cfg, string arg)
+    {
+        if (cfg.Providers.Count == 0)
+        {
+            AddProvider(cfg);
+            return;
+        }
+
+        var parts = arg.Split(' ', 2, StringSplitOptions.TrimEntries);
+        var sub = parts[0].ToLowerInvariant();
+        var rest = parts.Length > 1 ? parts[1].Trim() : "";
+
+        if (sub is "add" or "login")
+        {
+            AddProvider(cfg);
+            return;
+        }
+
+        if (sub is "rm" or "remove" or "delete" && rest.Length > 0)
+        {
+            RemoveAccountByQuery(cfg, rest);
+            return;
+        }
+
+        if (sub == "switch" && rest.Length > 0)
+        {
+            var target = cfg.Providers.FirstOrDefault(p =>
+                string.Equals(p.Id, rest, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(p.Name, rest, StringComparison.OrdinalIgnoreCase));
+            if (target is null)
+            {
+                AnsiConsole.MarkupLine($"[yellow]Account '{Markup.Escape(rest)}' not found.[/]");
+                return;
+            }
+            cfg.ActiveProvider = target.Id;
+            ConfigStore.Save(cfg);
+            VibeScreen.RedrawScreen(cfg);
+            AnsiConsole.MarkupLine($"Active account: [bold]{Markup.Escape(target.Name)}[/] / {Markup.Escape(target.Model)}");
+            return;
+        }
+
+        ShowAccountsTable(cfg);
+
+        const string add = "+ Add another account (/login)";
+        const string remove = "− Remove an account";
+        const string done = "Done";
+
+        var accountLabels = cfg.Providers.Select(p =>
+            p == cfg.Active() ? $"● {p.Name} [{p.Id}] ({p.Model})" : $"  {p.Name} [{p.Id}] ({p.Model})").ToList();
+        var menu = new List<string>(accountLabels) { add, remove, done };
+
+        var choice = Ui.Choose("Accounts · select an account to make active", menu);
+        if (choice == done) return;
+        if (choice == add) { AddProvider(cfg); return; }
+        if (choice == remove)
+        {
+            var toRemove = PickAccount(cfg, "Remove which account?");
+            RemoveAccountByQuery(cfg, toRemove.Id);
+            return;
+        }
+
+        int pickedIdx = accountLabels.IndexOf(choice);
+        if (pickedIdx >= 0 && pickedIdx < cfg.Providers.Count)
+        {
+            var chosen = cfg.Providers[pickedIdx];
+            cfg.ActiveProvider = chosen.Id;
+            ConfigStore.Save(cfg);
+            VibeScreen.RedrawScreen(cfg);
+            AnsiConsole.MarkupLine($"Active account: [bold]{Markup.Escape(chosen.Name)}[/] / {Markup.Escape(chosen.Model)}");
+        }
+    }
+
+    static void RemoveAccountByQuery(AppConfig cfg, string query)
+    {
+        var match = cfg.Providers.FirstOrDefault(p =>
+            string.Equals(p.Id, query, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(p.Name, query, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+        {
+            AnsiConsole.MarkupLine($"[yellow]Account '{Markup.Escape(query)}' not found.[/]");
+            return;
+        }
+
+        cfg.Providers.Remove(match);
+        if (cfg.ActiveProvider == match.Id)
+            cfg.ActiveProvider = cfg.Providers.FirstOrDefault()?.Id;
+        ConfigStore.Save(cfg);
+        VibeScreen.RedrawScreen(cfg);
+        AnsiConsole.MarkupLine($"[dim]Removed account '{Markup.Escape(match.Name)}' ({match.Id}).[/]");
+    }
+
+    static void ShowAccountsTable(AppConfig cfg)
+    {
+        var t = new Table().RoundedBorder()
+            .AddColumn("").AddColumn("id").AddColumn("account").AddColumn("kind").AddColumn("model").AddColumn("auth");
+        var active = cfg.Active();
+        foreach (var p in cfg.Providers)
+        {
+            var st = Auth.StatusFor(p);
+            string authText = st.CanUse
+                ? $"[green]{Markup.Escape(st.KeySource ?? "ready")}[/]"
+                : $"[yellow]{Markup.Escape(st.KeySource ?? "not set")}[/]";
+            t.AddRow(p == active ? "●" : "", Markup.Escape(p.Id), Markup.Escape(p.Name), p.Kind, Markup.Escape(p.Model), authText);
+        }
+        AnsiConsole.Write(t);
     }
 
     static void ShowConfig(AppConfig cfg)
     {
         AnsiConsole.MarkupLine($"[dim]{Markup.Escape(ConfigStore.FilePath)}[/]");
-        var t = new Table().RoundedBorder()
-            .AddColumn("").AddColumn("provider").AddColumn("kind").AddColumn("model").AddColumn("key");
-        var active = cfg.Active();
-        foreach (var p in cfg.Providers)
-        {
-            string key = p.ApiKey.StartsWith("env:", StringComparison.Ordinal) ? p.ApiKey
-                : p.ApiKey.Length == 0 ? "none"
-                : "set";
-            t.AddRow(p == active ? "●" : "", Markup.Escape(p.Name), p.Kind, Markup.Escape(p.Model), Markup.Escape(key));
-        }
-        AnsiConsole.Write(t);
+        ShowAccountsTable(cfg);
         AnsiConsole.MarkupLine($"theme: [bold]{Markup.Escape(cfg.Theme)}[/]");
         AnsiConsole.MarkupLine($"version: [bold]{Updater.CurrentVersion}[/]");
     }
@@ -565,8 +927,8 @@ public static class Commands
             var active = cfg.Active();
             var items = new List<VibeScreen.MenuItem>
             {
-                new("Provider", active?.Name ?? "none", "The service your messages are sent to. Add more with /login."),
-                new("Model", active?.Model ?? "-", "Browse the models your provider offers, or type a model name."),
+                new("Accounts", $"{active?.Name ?? "none"} ({cfg.Providers.Count} total)", "Manage and switch logged-in accounts. Add more with /login."),
+                new("Model", active?.Model ?? "-", "Browse models across ALL your logged-in accounts, or type a model name."),
                 new("Theme", cfg.Theme, "Colors of the banner, borders and accents. You can preview a theme before keeping it."),
                 new("Max agent steps", StepsText(cfg.MaxSteps), "How many tool rounds the agent may run for one message before it pauses and waits for you. The agent is told this number and its progress. Default: 8."),
                 new("Temperature", FormatTemp(cfg), "Sampling randomness (0.0-2.0). Lower = more deterministic. Higher = more creative."),
@@ -599,15 +961,15 @@ public static class Commands
     {
         switch (label)
         {
+            case "Accounts":
             case "Provider":
-                SwitchProvider(cfg);
+                ManageAccounts(cfg, "");
                 break;
 
             case "Model":
                 {
-                    var p = cfg.Active();
-                    if (p is null) VibeScreen.Flash("Add a provider first (/login)");
-                    else PickModel(p, cfg);
+                    if (cfg.Providers.Count == 0) VibeScreen.Flash("Add an account first (/login)");
+                    else PickModelAllAccounts(cfg);
                     break;
                 }
 
