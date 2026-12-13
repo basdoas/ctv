@@ -9,7 +9,7 @@ public static class Commands
     {
         "/help", "/login", "/logout", "/signout", "/provider", "/model", "/theme", "/system", "/config", "/permissions",
         "/save", "/load", "/sessions", "/delete-session", "/questions", "/clear", "/quit",
-        "/settings", "/vibe", "/easter", "/memories", "/extensions", "/auth", "/artifacts",
+        "/settings", "/update", "/vibe", "/easter", "/memories", "/extensions", "/auth", "/artifacts",
         "/marketplace",
     };
 
@@ -100,6 +100,16 @@ public static class Commands
             case "/preferences":
                 ShowSettings(cfg);
                 break;
+
+            case "/update":
+                {
+                    var r = Ui.Busy("checking for updates",
+                        () => Updater.CheckAndApplyAsync(cfg, manual: true, CancellationToken.None).GetAwaiter().GetResult());
+                    AnsiConsole.MarkupLine(r.Updated
+                        ? $"[green]{Markup.Escape(r.Message)}[/]"
+                        : Markup.Escape(r.Message));
+                    break;
+                }
 
             case "/permissions":
                 ShowPermissions(cfg);
@@ -375,6 +385,7 @@ public static class Commands
         t.AddRow("/system", "edit the system prompt");
         t.AddRow("/config", "show config file and configured providers");
         t.AddRow("/settings", "settings & preferences menu (theme, step limit, auto-approve, provider, model...)");
+        t.AddRow("/update", "check for a new ctv version and install it now");
         t.AddRow("/permissions", "view and manage the safety allow-list");
         t.AddRow("/save <name>", "save the current conversation");
         t.AddRow("/load <name>", "load a saved conversation");
@@ -484,6 +495,7 @@ public static class Commands
         }
         AnsiConsole.Write(t);
         AnsiConsole.MarkupLine($"theme: [bold]{Markup.Escape(cfg.Theme)}[/]");
+        AnsiConsole.MarkupLine($"version: [bold]{Updater.CurrentVersion}[/]");
     }
 
     // ── settings & preferences ──────────────────────────────────────────────────────────────────
@@ -512,6 +524,7 @@ public static class Commands
                 new("Top P", FormatTopP(cfg), "Nucleus sampling (0.0-1.0). Limits token selection to top probability mass."),
                 new("Max tokens", FormatMaxTokens(cfg), "Maximum tokens to generate per response."),
                 new("Auto-approve", cfg.AutoApprove ? "on" : "off", "When on, file edits, shell commands and git actions run without asking. Only turn it on if you trust the model and the folder."),
+                new("Auto-update", cfg.AutoUpdate ? "on" : "off", "Check GitHub for a new ctv release once a day and install it in the background. Takes effect the next time you start ctv."),
                 new("Allow-list", $"{cfg.AllowedActions.Count} saved", "Actions you chose to always allow. Review or remove them here."),
                 new("System prompt", AnsiText.Truncate(cfg.SystemPrompt.Replace('\n', ' '), 30), "Instructions that shape how the assistant behaves in every conversation."),
                 new("Config file", Path.GetFileName(ConfigStore.FilePath), "Where these settings are stored: " + ConfigStore.FilePath),
@@ -615,6 +628,12 @@ public static class Commands
                     }
                     break;
                 }
+
+            case "Auto-update":
+                cfg.AutoUpdate = !cfg.AutoUpdate;
+                ConfigStore.Save(cfg);
+                VibeScreen.Flash(cfg.AutoUpdate ? "Auto-update is on" : "Auto-update is off");
+                break;
 
             case "Allow-list":
                 ManageAllowList(cfg);

@@ -38,6 +38,9 @@ public sealed class AppConfig
     public int MaxContextTokens { get; set; } = 8192;
     public List<ProviderConfig> Providers { get; set; } = new();
 
+    /// <summary>When true, ctv checks GitHub once a day for a newer release and updates itself in the background.</summary>
+    public bool AutoUpdate { get; set; } = true;
+
     // ── Safety ────────────────────────────────────────────────────────────────
     /// <summary>When true every tool/file/shell action runs without prompting.</summary>
     public bool AutoApprove { get; set; } = false;

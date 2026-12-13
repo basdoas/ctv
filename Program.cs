@@ -95,10 +95,24 @@ try
         }
     }
 
+    // ── background auto-update ───────────────────────────────────────────
+    bool updateNoticeShown = false;
+    var updateTask = Updater.CheckAndApplyAsync(cfg, manual: false, CancellationToken.None);
+    _ = updateTask.ContinueWith(t =>
+    {
+        if (t.Status == TaskStatus.RanToCompletion && t.Result.Updated)
+            VibeScreen.Flash(t.Result.Message, 8000);
+    });
+
     while (true)
     {
         var line = VibeScreen.ReadComposer(cfg);
         if (line is null) break;
+        if (!updateNoticeShown && updateTask.IsCompletedSuccessfully && updateTask.Result.Updated)
+        {
+            VibeScreen.AddMessage(new ChatMessage("system", updateTask.Result.Message), cfg);
+            updateNoticeShown = true;
+        }
         if (line.Length == 0) continue;
 
         // ── slash commands ──────────────────────────────────────────────

@@ -38,6 +38,14 @@ Updates arrive with `sudo dnf upgrade`.
 
 Push a tag such as `v0.1.0`. `.github/workflows/release.yml` builds the native binary, then publishes the tarball + `SHA256SUMS`, the RPM and the dnf repository.
 
+### Updates
+
+Prebuilt `ctv` binaries check GitHub for a new release once every 24 hours in the background, verify the SHA-256 checksum, and update themselves automatically (taking effect on the next start).
+
+- Run `/update` to check and install immediately.
+- Disable auto-update in `/settings` (`Auto-update`) or by setting `CTV_NO_AUTO_UPDATE=1`.
+- Fedora `dnf` installs are updated via `sudo dnf upgrade` instead.
+
 ## Run
 
 ```bash
@@ -58,6 +66,7 @@ On first start ctv walks you through adding a provider. Everything can be change
 | `/system` | edit the system prompt |
 | `/config` | show config file + providers |
 | `/permissions` | view and manage safety allow-list & auto-approve |
+| `/update` | check for a new ctv version and install it now |
 | `/clear` | clear conversation & session permissions |
 | `/quit` | exit (Ctrl+C stops a running answer) |
 

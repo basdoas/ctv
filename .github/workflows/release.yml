@@ -31,7 +31,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
 
       - name: Publish (native AOT)
-        run: dotnet publish ctv.csproj -c Release -r linux-x64 -o dist
+        shell: bash
+        run: |
+          VERSION=0.0.0
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then VERSION="${GITHUB_REF_NAME#v}"; fi
+          dotnet publish ctv.csproj -c Release -r linux-x64 -o dist -p:Version="$VERSION"
 
       - name: Show the binary's dependencies
         run: |

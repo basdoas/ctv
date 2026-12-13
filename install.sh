@@ -163,4 +163,6 @@ fi
 say "Done. Start it with:  ctv"
 if [ -f /etc/fedora-release ]; then
   say "Fedora tip: the dnf repository gives you updates with 'sudo dnf upgrade' (see the README)."
+else
+  say "ctv keeps itself up to date automatically (disable in /settings)."
 fi
