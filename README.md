@@ -60,12 +60,25 @@ On first start ctv walks you through adding a provider. Everything can be change
 | command | what it does |
 |---|---|
 | `/login` | add or update a provider |
+| `/logout [id]` | clear stored API key for a provider (or pick interactively) |
+| `/auth` | show authentication status for configured providers |
 | `/provider` | switch active provider |
 | `/model [name]` | change model |
 | `/theme` | pick a theme (aurora, sunset, ocean, neon, mono) |
 | `/system` | edit the system prompt |
-| `/config` | show config file + providers |
-| `/permissions` | view and manage safety allow-list & auto-approve |
+| `/config` | show config file, version, and providers |
+| `/settings` | interactive settings menu (theme, step limit, sampling, auto-approve, auto-update) |
+| `/permissions` | view and manage safety allow-list, auto-approve, and trusted folders |
+| `/trust` | manage trusted folders outside the working directory (`add`, `remove`, `clear`) |
+| `/todos` | view and manage session todos (`add`, `done`, `undo`, `rm`, `clear`) |
+| `/memories` | view and manage persistent memories (`add`, `rm`, `clear`) |
+| `/mcp` | manage MCP tool servers (`add`, `toggle`, `remove`, `reload`) |
+| `/skills` | list or remove installed Agent Skills (`SKILL.md`) |
+| `/extensions` | list custom slash commands from `~/.config/ctv/extensions/` |
+| `/marketplace` | browse and install MCP servers, commands, and skills |
+| `/save <name>` / `/load <name>` | save or load named conversations (`/sessions`, `/delete-session`) |
+| `/questions` | answer pending clarifying questions from the assistant |
+| `/artifacts` | browse and copy code blocks from the last response |
 | `/update` | check for a new ctv version and install it now |
 | `/clear` | clear conversation & session permissions |
 | `/quit` | exit (Ctrl+C stops a running answer) |

@@ -44,8 +44,9 @@ jobs:
 
       - name: Package
         run: |
-          mkdir pkg
+          mkdir -p pkg/completions
           cp dist/ctv LICENSE README.md pkg/
+          cp packaging/completions/* pkg/completions/
           tar -C pkg -czf ctv-linux-x64.tar.gz .
           sha256sum ctv-linux-x64.tar.gz > SHA256SUMS
 

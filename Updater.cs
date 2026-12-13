@@ -29,7 +29,7 @@ public static class Updater
         return client;
     }
 
-    public sealed record UpdateResult(bool Updated, string Message);
+    public sealed record UpdateResult(bool Updated, string Message, bool HasNotice = false);
 
     public static Version CurrentVersion
     {
@@ -104,8 +104,7 @@ public static class Updater
         if (string.Equals(fileName, "dotnet", StringComparison.OrdinalIgnoreCase))
             return "Running via 'dotnet run'; self-update is only for the compiled binary.";
 
-        if (processPath.StartsWith("/usr/bin/", StringComparison.Ordinal) ||
-            processPath.StartsWith("/usr/lib", StringComparison.Ordinal))
+        if (IsPackageManagedPath(processPath))
             return "Installed via system package (dnf); update with 'sudo dnf upgrade'.";
 
         var dir = Path.GetDirectoryName(processPath);
@@ -114,6 +113,11 @@ public static class Updater
 
         return null;
     }
+
+    static bool IsPackageManagedPath(string? processPath) =>
+        !string.IsNullOrEmpty(processPath) &&
+        (processPath.StartsWith("/usr/bin/", StringComparison.Ordinal) ||
+         processPath.StartsWith("/usr/lib", StringComparison.Ordinal));
 
     static bool IsDirectoryWritable(string dir)
     {
@@ -165,9 +169,12 @@ public static class Updater
         string? tmpPath = null;
         try
         {
+            bool packageManaged = IsPackageManagedPath(Environment.ProcessPath);
             var reason = SkipReason(cfg, manual);
-            if (reason is not null)
+            if (reason is not null && !packageManaged)
                 return new UpdateResult(false, manual ? reason : "");
+            if (packageManaged && !manual && (!cfg.AutoUpdate || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CTV_NO_AUTO_UPDATE"))))
+                return new UpdateResult(false, "");
 
             if (!manual && CheckedRecently())
                 return new UpdateResult(false, "");
@@ -190,7 +197,14 @@ public static class Updater
 
             var current = CurrentVersion;
             if (!IsNewer(latest, current))
-                return new UpdateResult(false, $"ctv {current} is up to date.");
+                return new UpdateResult(false, packageManaged
+                    ? $"ctv {current} is up to date (managed by dnf)."
+                    : $"ctv {current} is up to date.");
+
+            if (packageManaged)
+                return new UpdateResult(false,
+                    $"ctv v{latest} is available (current: {current}) — update with: sudo dnf upgrade --refresh ctv",
+                    HasNotice: true);
 
             string? tarballUrl = null;
             string? sumsUrl = null;

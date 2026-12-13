@@ -27,7 +27,9 @@ public static class QuestionTools
         RegexOptions.Singleline | RegexOptions.IgnoreCase);
 
     static readonly Regex QuestionRegex = new(@"<question>(?<text>.*?)</question>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
-    static readonly Regex OptionRegex     = new(@"<option\s+label=[""'](?<label>[^""']+)[""']\s*>(?<desc>.*?)</option>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+    static readonly Regex OptionRegex     = new(
+        @"<option\s+label=[""'](?<label>[^""']+)[""'](?:\s+desc=[""'](?<attrDesc>[^""']*)[""'])?\s*(?:/>|>(?<desc>.*?)</option>)",
+        RegexOptions.Singleline | RegexOptions.IgnoreCase);
     static readonly Regex OtherRegex      = new(@"<other>(?<val>true|false)</other>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
 
     public static bool HasQuestionCalls(string text) => AskQuestionRegex.IsMatch(text);
@@ -52,7 +54,9 @@ public static class QuestionTools
                 foreach (Match om in OptionRegex.Matches(body))
                 {
                     var label = om.Groups["label"].Value.Trim();
-                    var desc = om.Groups["desc"].Value.Trim();
+                    var desc = om.Groups["attrDesc"].Success
+                        ? om.Groups["attrDesc"].Value.Trim()
+                        : om.Groups["desc"].Value.Trim();
                     options.Add(string.IsNullOrEmpty(desc) ? label : $"{label} — {desc}");
                 }
 

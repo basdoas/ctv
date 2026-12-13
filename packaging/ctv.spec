@@ -35,11 +35,19 @@ OpenAI-compatible endpoint.
 
 %install
 install -D -m 0755 ctv %{buildroot}%{_bindir}/ctv
+if [ -d completions ]; then
+  install -D -m 0644 completions/ctv.bash %{buildroot}%{_datadir}/bash-completion/completions/ctv
+  install -D -m 0644 completions/ctv.zsh  %{buildroot}%{_datadir}/zsh/site-functions/_ctv
+  install -D -m 0644 completions/ctv.fish %{buildroot}%{_datadir}/fish/vendor_completions.d/ctv.fish
+fi
 
 %files
 %license LICENSE
 %doc README.md
 %{_bindir}/ctv
+%{_datadir}/bash-completion/completions/ctv
+%{_datadir}/zsh/site-functions/_ctv
+%{_datadir}/fish/vendor_completions.d/ctv.fish
 
 %changelog
 * Mon Nov 09 2026 ctv maintainers <noreply@github.com> - %{version}-1

@@ -26,8 +26,12 @@ public static class Memories
     public static List<string> Load()
     {
         if (!File.Exists(FilePath)) return new();
-        var json = File.ReadAllText(FilePath);
-        return JsonSerializer.Deserialize(json, ConfigJson.Default.ListString) ?? new();
+        try
+        {
+            var json = File.ReadAllText(FilePath);
+            return JsonSerializer.Deserialize(json, ConfigJson.Default.ListString) ?? new();
+        }
+        catch { return new(); }
     }
 
     public static void Save(List<string> memories)
@@ -47,6 +51,16 @@ public static class Memories
             list.Add(memory);
             Save(list);
         }
+    }
+
+    public static bool RemoveAt(int oneBasedIndex)
+    {
+        var list = Load();
+        int idx = oneBasedIndex - 1;
+        if (idx < 0 || idx >= list.Count) return false;
+        list.RemoveAt(idx);
+        Save(list);
+        return true;
     }
 
     public static void Clear() => Save(new List<string>());

@@ -4,13 +4,23 @@ namespace Ctv;
 
 public static class Commands
 {
+    static string? _pendingPrompt;
+
+    /// <summary>Returns and clears any AI prompt queued by an extension command with SendToAi.</summary>
+    public static string? ConsumePendingPrompt()
+    {
+        var p = _pendingPrompt;
+        _pendingPrompt = null;
+        return p;
+    }
+
     /// <summary>Every slash command (used for Tab completion and the footer hints).</summary>
     public static readonly string[] Names =
     {
         "/help", "/login", "/logout", "/signout", "/provider", "/model", "/theme", "/system", "/config", "/permissions",
-        "/save", "/load", "/sessions", "/delete-session", "/questions", "/clear", "/quit",
-        "/settings", "/update", "/vibe", "/easter", "/memories", "/extensions", "/auth", "/artifacts",
-        "/marketplace",
+        "/trust", "/todos", "/memories", "/mcp", "/skills", "/extensions", "/marketplace",
+        "/save", "/load", "/sessions", "/delete-session", "/questions", "/artifacts", "/auth",
+        "/settings", "/update", "/clear", "/quit", "/vibe", "/easter",
     };
 
     /// <summary>
@@ -184,28 +194,41 @@ public static class Commands
             case "/logout":
             case "/signout":
                 {
-                    if (Auth.SignOut(cfg))
-                        AnsiConsole.MarkupLine("[dim]Signed out. API keys cleared.[/]");
+                    if (string.IsNullOrWhiteSpace(arg))
+                    {
+                        Auth.InteractiveSignOut(cfg);
+                    }
+                    else if (Auth.SignOut(cfg, arg.Trim()))
+                    {
+                        AnsiConsole.MarkupLine($"[dim]Signed out from '{Markup.Escape(arg.Trim())}'.[/]");
+                    }
                     else
-                        AnsiConsole.MarkupLine("[dim]Nothing to sign out from.[/]");
+                    {
+                        AnsiConsole.MarkupLine($"[yellow]No stored API key found for '{Markup.Escape(arg.Trim())}'.[/]");
+                    }
                     break;
                 }
 
             case "/memories":
-                {
-                    var mems = Memories.Load();
-                    if (mems.Count == 0)
-                    {
-                        AnsiConsole.MarkupLine("[dim]No persistent memories yet.[/]");
-                        break;
-                    }
-                    var t = new Table().RoundedBorder().AddColumn("#").AddColumn("memory");
-                    for (int i = 0; i < mems.Count; i++)
-                        t.AddRow((i + 1).ToString(), Markup.Escape(mems[i]));
-                    AnsiConsole.Write(t);
-                    AnsiConsole.MarkupLine("[dim]Use /system to add a memory to the prompt, or edit ~/.config/ctv/memories.json[/]");
-                    break;
-                }
+                HandleMemories(arg);
+                break;
+
+            case "/todos":
+            case "/todo":
+                HandleTodos(arg);
+                break;
+
+            case "/mcp":
+                HandleMcp(arg, cfg);
+                break;
+
+            case "/trust":
+                HandleTrust(arg);
+                break;
+
+            case "/skills":
+                HandleSkills(arg);
+                break;
 
             case "/extensions":
                 {
@@ -277,7 +300,7 @@ public static class Commands
                         t.AddRow("/marketplace add <name> <url>", "Register a marketplace (git URL or local path)");
                         t.AddRow("/marketplace list", "List registered marketplaces");
                         t.AddRow("/marketplace browse", "Browse plugins from all marketplaces");
-                        t.AddRow("/marketplace install <plugin>@<marketplace>", "Install a plugin (adds MCP servers)");
+                        t.AddRow("/marketplace install <plugin>@<marketplace>", "Install a plugin (adds MCP servers, commands, and skills)");
                         t.AddRow("/marketplace remove <name>", "Remove a marketplace");
                         AnsiConsole.Write(t);
                         AnsiConsole.MarkupLine("[dim]Marketplaces are compatible with Claude Code's marketplace.json format[/]");
@@ -366,7 +389,24 @@ public static class Commands
                     var fullShell = string.IsNullOrWhiteSpace(arg) ? extCmd.ShellCommand : $"{extCmd.ShellCommand} {arg}";
                     var (allowed, exitCode, output) = ToolRunner.ExecuteCommandAsync(fullShell, cfg, CancellationToken.None).GetAwaiter().GetResult();
                     if (allowed)
+                    {
                         AnsiConsole.MarkupLine($"[dim]Extension '{Markup.Escape(extCmd.Name)}' exited with code {exitCode}.[/]");
+                        var sendFlag = extCmd.SendToAi?.Trim();
+                        if (!string.IsNullOrEmpty(sendFlag) &&
+                            !sendFlag.Equals("false", StringComparison.OrdinalIgnoreCase) &&
+                            !sendFlag.Equals("0", StringComparison.Ordinal) &&
+                            !sendFlag.Equals("no", StringComparison.OrdinalIgnoreCase))
+                        {
+                            bool isBoolTrue = sendFlag.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                                              sendFlag.Equals("1", StringComparison.Ordinal) ||
+                                              sendFlag.Equals("yes", StringComparison.OrdinalIgnoreCase);
+                            var instruction = isBoolTrue
+                                ? "Please review this extension command output and respond concisely."
+                                : sendFlag;
+                            _pendingPrompt =
+                                $"Extension command `/{extCmd.Name}` ran `{fullShell}` (exit code {exitCode}):\n```\n{output.TrimEnd()}\n```\n\n{instruction}";
+                        }
+                    }
                     break;
                 }
                 AnsiConsole.MarkupLine($"[yellow]Unknown command[/] {Markup.Escape(cmd)} - try /help");
@@ -379,20 +419,29 @@ public static class Commands
     {
         var t = new Table().RoundedBorder().AddColumn("command").AddColumn("what it does");
         t.AddRow("/login", "add or update a provider (OpenAI, Claude, Gemini, NVIDIA, Mistral, Ollama, custom...)");
+        t.AddRow("/logout [[id]]", "clear stored API key for a provider (or pick interactively)");
+        t.AddRow("/auth", "show authentication status for all configured providers");
         t.AddRow("/provider", "switch the active provider");
         t.AddRow("/model [[name]]", "browse the provider's models, or set one directly: /model name");
         t.AddRow("/theme", "pick a color theme");
         t.AddRow("/system", "edit the system prompt");
-        t.AddRow("/config", "show config file and configured providers");
-        t.AddRow("/settings", "settings & preferences menu (theme, step limit, auto-approve, provider, model...)");
+        t.AddRow("/config", "show config file, version, and configured providers");
+        t.AddRow("/settings", "settings & preferences menu (theme, step limit, auto-approve, auto-update, model...)");
         t.AddRow("/update", "check for a new ctv version and install it now");
         t.AddRow("/permissions", "view and manage the safety allow-list");
+        t.AddRow("/trust [[add|remove|clear]]", "manage trusted directories outside the working folder");
+        t.AddRow("/todos [[add|done|undo|rm|clear]]", "view and manage the session todo list");
+        t.AddRow("/memories [[add|rm|clear]]", "view and manage persistent memories injected into prompts");
+        t.AddRow("/mcp [[add|remove|toggle|reload]]", "manage Model Context Protocol (MCP) tool servers");
+        t.AddRow("/skills [[remove|clear]]", "list or remove installed Agent Skills (SKILL.md)");
+        t.AddRow("/extensions", "list custom slash commands from ~/.config/ctv/extensions/");
+        t.AddRow("/marketplace", "browse and install MCP servers, commands, and skills");
         t.AddRow("/save <name>", "save the current conversation");
         t.AddRow("/load <name>", "load a saved conversation");
         t.AddRow("/sessions", "list saved conversations");
         t.AddRow("/delete-session <name>", "remove a saved conversation");
         t.AddRow("/questions", "answer questions the AI asked earlier");
-        t.AddRow("/artifacts", "list code blocks from the last assistant response");
+        t.AddRow("/artifacts", "browse and copy code blocks from the last assistant response");
         t.AddRow("/clear", "clear the conversation and session permissions");
         t.AddRow("/quit", "exit");
         AnsiConsole.Write(t);
@@ -810,9 +859,10 @@ public static class Commands
         const string toggleAuto = "Toggle auto-approve";
         const string removeEntry = "Remove an allow-list entry";
         const string clearAll = "Clear entire allow-list";
+        const string manageTrusted = "Manage trusted folders";
         const string done = "Done";
 
-        var action = Ui.Choose("What would you like to do?", [toggleAuto, removeEntry, clearAll, done]);
+        var action = Ui.Choose("What would you like to do?", [toggleAuto, removeEntry, clearAll, manageTrusted, done]);
 
         switch (action)
         {
@@ -837,6 +887,383 @@ public static class Commands
                 ConfigStore.Save(cfg);
                 AnsiConsole.MarkupLine("[dim]Allow-list cleared.[/]");
                 break;
+
+            case manageTrusted:
+                HandleTrust("");
+                break;
+        }
+    }
+
+    static void HandleMemories(string arg)
+    {
+        var parts = arg.Split(' ', 2, StringSplitOptions.TrimEntries);
+        var sub = parts[0].ToLowerInvariant();
+        var rest = parts.Length > 1 ? parts[1] : "";
+
+        switch (sub)
+        {
+            case "":
+            case "list":
+                {
+                    var mems = Memories.Load();
+                    if (mems.Count == 0)
+                    {
+                        AnsiConsole.MarkupLine("[dim]No persistent memories yet. Add one with /memories add <fact>[/]");
+                        return;
+                    }
+                    var t = new Table().RoundedBorder().AddColumn("#").AddColumn("memory");
+                    for (int i = 0; i < mems.Count; i++)
+                        t.AddRow((i + 1).ToString(), Markup.Escape(mems[i]));
+                    AnsiConsole.Write(t);
+                    AnsiConsole.MarkupLine("[dim]Manage: /memories add <fact> · /memories rm <#> · /memories clear[/]");
+                    return;
+                }
+
+            case "add":
+                if (string.IsNullOrWhiteSpace(rest))
+                {
+                    AnsiConsole.MarkupLine("[red]Usage:[/] /memories add <fact>");
+                    return;
+                }
+                Memories.Add(rest.Trim());
+                AnsiConsole.MarkupLine($"[green]Saved memory:[/] {Markup.Escape(rest.Trim())}");
+                return;
+
+            case "rm":
+            case "remove":
+            case "del":
+                if (!int.TryParse(rest, out var idx) || !Memories.RemoveAt(idx))
+                {
+                    AnsiConsole.MarkupLine("[red]Usage:[/] /memories rm <#> (see /memories for numbers)");
+                    return;
+                }
+                AnsiConsole.MarkupLine($"[dim]Removed memory #{idx}.[/]");
+                return;
+
+            case "clear":
+                Memories.Clear();
+                AnsiConsole.MarkupLine("[dim]All persistent memories cleared.[/]");
+                return;
+
+            default:
+                AnsiConsole.MarkupLine("[red]Usage:[/] /memories [[add <fact> | rm <#> | clear]]");
+                return;
+        }
+    }
+
+    static void HandleTodos(string arg)
+    {
+        var parts = arg.Split(' ', 2, StringSplitOptions.TrimEntries);
+        var sub = parts[0].ToLowerInvariant();
+        var rest = parts.Length > 1 ? parts[1] : "";
+
+        switch (sub)
+        {
+            case "":
+            case "list":
+                {
+                    if (Todos.Current.Count == 0)
+                    {
+                        AnsiConsole.MarkupLine("[dim]No todos in this session. Add one with /todos add <task>[/]");
+                        return;
+                    }
+                    var t = new Table().RoundedBorder().AddColumn("#").AddColumn("status").AddColumn("task");
+                    foreach (var item in Todos.Current)
+                    {
+                        var st = item.IsDone ? "[green]✓ done[/]" : "[yellow]pending[/]";
+                        var txt = item.IsDone ? $"[dim]{Markup.Escape(item.Text)}[/]" : Markup.Escape(item.Text);
+                        t.AddRow(item.Id.ToString(), st, txt);
+                    }
+                    AnsiConsole.Write(t);
+                    AnsiConsole.MarkupLine("[dim]Manage: /todos add <task> · /todos done <#> · /todos undo <#> · /todos rm <#> · /todos clear[/]");
+                    return;
+                }
+
+            case "add":
+                if (string.IsNullOrWhiteSpace(rest))
+                {
+                    AnsiConsole.MarkupLine("[red]Usage:[/] /todos add <task>");
+                    return;
+                }
+                Todos.Add(rest.Trim());
+                Todos.Save("current");
+                AnsiConsole.MarkupLine($"[green]Added todo #{Todos.Current.Last().Id}:[/] {Markup.Escape(rest.Trim())}");
+                return;
+
+            case "done":
+            case "check":
+                if (!int.TryParse(rest, out var checkId) || !Todos.Current.Any(x => x.Id == checkId))
+                {
+                    AnsiConsole.MarkupLine("[red]Usage:[/] /todos done <id>");
+                    return;
+                }
+                Todos.Check(checkId);
+                Todos.Save("current");
+                AnsiConsole.MarkupLine($"[green]Marked todo #{checkId} as done.[/]");
+                return;
+
+            case "undo":
+            case "uncheck":
+                if (!int.TryParse(rest, out var uncheckId) || !Todos.Current.Any(x => x.Id == uncheckId))
+                {
+                    AnsiConsole.MarkupLine("[red]Usage:[/] /todos undo <id>");
+                    return;
+                }
+                Todos.Uncheck(uncheckId);
+                Todos.Save("current");
+                AnsiConsole.MarkupLine($"[dim]Marked todo #{uncheckId} as pending.[/]");
+                return;
+
+            case "rm":
+            case "remove":
+            case "del":
+                if (!int.TryParse(rest, out var rmId) || !Todos.Current.Any(x => x.Id == rmId))
+                {
+                    AnsiConsole.MarkupLine("[red]Usage:[/] /todos rm <id>");
+                    return;
+                }
+                Todos.Remove(rmId);
+                Todos.Save("current");
+                AnsiConsole.MarkupLine($"[dim]Removed todo #{rmId}.[/]");
+                return;
+
+            case "clear":
+                Todos.Clear();
+                Todos.Save("current");
+                AnsiConsole.MarkupLine("[dim]Cleared session todos.[/]");
+                return;
+
+            default:
+                AnsiConsole.MarkupLine("[red]Usage:[/] /todos [[add <task> | done <id> | undo <id> | rm <id> | clear]]");
+                return;
+        }
+    }
+
+    static void HandleMcp(string arg, AppConfig cfg)
+    {
+        var parts = arg.Split(' ', 2, StringSplitOptions.TrimEntries);
+        var sub = parts[0].ToLowerInvariant();
+        var rest = parts.Length > 1 ? parts[1] : "";
+
+        switch (sub)
+        {
+            case "":
+            case "list":
+                {
+                    if (cfg.Mcp.Servers.Count == 0)
+                    {
+                        AnsiConsole.MarkupLine("[dim]No MCP servers configured. Add one with /mcp add[/]");
+                        return;
+                    }
+                    var toolsByServer = McpManager.AllTools().Keys
+                        .Select(k => k.Split(':', 3))
+                        .Where(p => p.Length == 3)
+                        .GroupBy(p => p[1], StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+                    var t = new Table().RoundedBorder()
+                        .AddColumn("name").AddColumn("command").AddColumn("enabled").AddColumn("connected tools");
+                    foreach (var s in cfg.Mcp.Servers)
+                    {
+                        var cmdStr = s.Args.Count > 0 ? $"{s.Command} {string.Join(' ', s.Args)}" : s.Command;
+                        var en = s.Enabled ? "[green]yes[/]" : "[dim]no[/]";
+                        var cnt = toolsByServer.TryGetValue(s.Name, out var n) ? $"[green]{n}[/]" : "[dim]0[/]";
+                        t.AddRow(Markup.Escape(s.Name), Markup.Escape(cmdStr), en, cnt);
+                    }
+                    AnsiConsole.Write(t);
+                    AnsiConsole.MarkupLine("[dim]Manage: /mcp add · /mcp toggle <name> · /mcp remove <name> · /mcp reload[/]");
+                    return;
+                }
+
+            case "add":
+                {
+                    var name = Ui.Ask("MCP server name (e.g. filesystem)");
+                    var command = Ui.Ask("Executable / command (e.g. npx)");
+                    var rawArgs = Ui.Ask("Arguments (space-separated, optional)", allowEmpty: true);
+                    var argsList = string.IsNullOrWhiteSpace(rawArgs)
+                        ? new List<string>()
+                        : rawArgs.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+
+                    cfg.Mcp.Servers.RemoveAll(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+                    cfg.Mcp.Servers.Add(new McpServerConfig
+                    {
+                        Name = name,
+                        Command = command,
+                        Args = argsList,
+                        Enabled = true,
+                    });
+                    ConfigStore.Save(cfg);
+                    McpManager.StopAll();
+                    McpManager.StartAll(cfg);
+                    AnsiConsole.MarkupLine($"[green]Added MCP server '{Markup.Escape(name)}'.[/]");
+                    return;
+                }
+
+            case "remove":
+            case "rm":
+                {
+                    if (string.IsNullOrWhiteSpace(rest))
+                    {
+                        AnsiConsole.MarkupLine("[red]Usage:[/] /mcp remove <name>");
+                        return;
+                    }
+                    int removed = cfg.Mcp.Servers.RemoveAll(s =>
+                        string.Equals(s.Name, rest.Trim(), StringComparison.OrdinalIgnoreCase));
+                    if (removed == 0)
+                    {
+                        AnsiConsole.MarkupLine($"[yellow]MCP server '{Markup.Escape(rest.Trim())}' not found.[/]");
+                        return;
+                    }
+                    ConfigStore.Save(cfg);
+                    McpManager.StopAll();
+                    McpManager.StartAll(cfg);
+                    AnsiConsole.MarkupLine($"[dim]Removed MCP server '{Markup.Escape(rest.Trim())}'.[/]");
+                    return;
+                }
+
+            case "toggle":
+                {
+                    var srv = cfg.Mcp.Servers.FirstOrDefault(s =>
+                        string.Equals(s.Name, rest.Trim(), StringComparison.OrdinalIgnoreCase));
+                    if (srv is null)
+                    {
+                        AnsiConsole.MarkupLine("[red]Usage:[/] /mcp toggle <name>");
+                        return;
+                    }
+                    srv.Enabled = !srv.Enabled;
+                    ConfigStore.Save(cfg);
+                    McpManager.StopAll();
+                    McpManager.StartAll(cfg);
+                    AnsiConsole.MarkupLine($"MCP server '{Markup.Escape(srv.Name)}' is now [bold]{(srv.Enabled ? "enabled" : "disabled")}[/].");
+                    return;
+                }
+
+            case "reload":
+                McpManager.StopAll();
+                McpManager.StartAll(cfg);
+                AnsiConsole.MarkupLine($"[green]MCP servers reloaded ({McpManager.AllTools().Count} tools active).[/]");
+                return;
+
+            default:
+                AnsiConsole.MarkupLine("[red]Usage:[/] /mcp [[add | toggle <name> | remove <name> | reload]]");
+                return;
+        }
+    }
+
+    static void HandleTrust(string arg)
+    {
+        var parts = arg.Split(' ', 2, StringSplitOptions.TrimEntries);
+        var sub = parts[0].ToLowerInvariant();
+        var rest = parts.Length > 1 ? parts[1] : "";
+
+        switch (sub)
+        {
+            case "":
+            case "list":
+                {
+                    var folders = TrustFolders.Load();
+                    var cwd = Directory.GetCurrentDirectory();
+                    AnsiConsole.MarkupLine($"[dim]Working directory:[/] {Markup.Escape(cwd)} [dim](always allowed)[/]");
+                    if (folders.Count == 0)
+                    {
+                        AnsiConsole.MarkupLine("[dim]No extra trusted folders configured. Add one with /trust add [[path]][/]");
+                        return;
+                    }
+                    var t = new Table().RoundedBorder().AddColumn("#").AddColumn("trusted folder");
+                    for (int i = 0; i < folders.Count; i++)
+                        t.AddRow((i + 1).ToString(), Markup.Escape(folders[i]));
+                    AnsiConsole.Write(t);
+                    AnsiConsole.MarkupLine("[dim]Manage: /trust add [[path]] · /trust remove <#|path> · /trust clear[/]");
+                    return;
+                }
+
+            case "add":
+                {
+                    var target = string.IsNullOrWhiteSpace(rest)
+                        ? Directory.GetCurrentDirectory()
+                        : Platform.ResolvePath(rest);
+                    if (string.IsNullOrEmpty(target) || !Directory.Exists(target))
+                    {
+                        AnsiConsole.MarkupLine($"[red]Directory not found:[/] {Markup.Escape(rest)}");
+                        return;
+                    }
+                    TrustFolders.Trust(target);
+                    AnsiConsole.MarkupLine($"[green]Trusted folder:[/] {Markup.Escape(Path.GetFullPath(target))}");
+                    return;
+                }
+
+            case "remove":
+            case "rm":
+            case "untrust":
+                {
+                    if (string.IsNullOrWhiteSpace(rest))
+                    {
+                        AnsiConsole.MarkupLine("[red]Usage:[/] /trust remove <#|path>");
+                        return;
+                    }
+                    var folders = TrustFolders.Load();
+                    string target = int.TryParse(rest, out var idx) && idx >= 1 && idx <= folders.Count
+                        ? folders[idx - 1]
+                        : Platform.ResolvePath(rest);
+                    TrustFolders.Untrust(target);
+                    AnsiConsole.MarkupLine($"[dim]Removed trusted folder:[/] {Markup.Escape(target)}");
+                    return;
+                }
+
+            case "clear":
+                TrustFolders.Clear();
+                AnsiConsole.MarkupLine("[dim]Cleared all trusted folders.[/]");
+                return;
+
+            default:
+                AnsiConsole.MarkupLine("[red]Usage:[/] /trust [[add [[path]] | remove <#|path> | clear]]");
+                return;
+        }
+    }
+
+    static void HandleSkills(string arg)
+    {
+        var parts = arg.Split(' ', 2, StringSplitOptions.TrimEntries);
+        var sub = parts[0].ToLowerInvariant();
+        var rest = parts.Length > 1 ? parts[1] : "";
+
+        switch (sub)
+        {
+            case "":
+            case "list":
+                {
+                    var skills = Skills.LoadAll();
+                    if (skills.Count == 0)
+                    {
+                        AnsiConsole.MarkupLine($"[dim]No Agent Skills installed. Install via /marketplace or drop *.md files into {Markup.Escape(Skills.Dir)}[/]");
+                        return;
+                    }
+                    var t = new Table().RoundedBorder().AddColumn("skill").AddColumn("size").AddColumn("file");
+                    foreach (var s in skills)
+                        t.AddRow(Markup.Escape(s.Name), $"{s.Content.Length} chars", Markup.Escape(s.FilePath));
+                    AnsiConsole.Write(t);
+                    AnsiConsole.MarkupLine("[dim]Manage: /skills remove <name> · /skills clear[/]");
+                    return;
+                }
+
+            case "remove":
+            case "rm":
+                if (string.IsNullOrWhiteSpace(rest) || !Skills.Remove(rest))
+                {
+                    AnsiConsole.MarkupLine("[red]Usage:[/] /skills remove <name>");
+                    return;
+                }
+                AnsiConsole.MarkupLine($"[dim]Removed skill '{Markup.Escape(rest.Trim())}'.[/]");
+                return;
+
+            case "clear":
+                Skills.Clear();
+                AnsiConsole.MarkupLine("[dim]Cleared all installed skills.[/]");
+                return;
+
+            default:
+                AnsiConsole.MarkupLine("[red]Usage:[/] /skills [[remove <name> | clear]]");
+                return;
         }
     }
 }

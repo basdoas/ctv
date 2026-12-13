@@ -27,8 +27,12 @@ public static class TrustFolders
     public static List<string> Load()
     {
         if (!File.Exists(FilePath)) return new();
-        var json = File.ReadAllText(FilePath);
-        return JsonSerializer.Deserialize(json, ConfigJson.Default.ListString) ?? new();
+        try
+        {
+            var json = File.ReadAllText(FilePath);
+            return JsonSerializer.Deserialize(json, ConfigJson.Default.ListString) ?? new();
+        }
+        catch { return new(); }
     }
 
     public static void Save(List<string> folders)

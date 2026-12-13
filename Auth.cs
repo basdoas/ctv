@@ -25,22 +25,13 @@ public sealed record AuthStatus(
 );
 
 /// <summary>
-/// Authentication helpers: check auth state per provider, sign out (clear key),
-/// and persist keys. Modeled after Mistral Vibe's AcpAuthController but kept
-/// simple for ctv's single-file config model.
+/// Authentication helpers: check auth state per provider and sign out (clear stored API keys).
 /// </summary>
 public static class Auth
 {
     /// <summary>Assess auth state for every configured provider.</summary>
-    public static List<AuthStatus> StatusAll(AppConfig cfg)
-    {
-        var list = new List<AuthStatus>();
-        foreach (var p in cfg.Providers)
-        {
-            list.Add(StatusFor(p));
-        }
-        return list;
-    }
+    public static List<AuthStatus> StatusAll(AppConfig cfg) =>
+        cfg.Providers.Select(StatusFor).ToList();
 
     public static AuthStatus StatusFor(ProviderConfig p)
     {
@@ -60,13 +51,17 @@ public static class Auth
         return new AuthStatus(p.Id, p.Name, p.Kind, AuthStateKind.Authenticated, "file", true, "Key stored in config");
     }
 
-    /// <summary>Sign out: clear the API key for a provider (or all if id is null).</summary>
+    /// <summary>Sign out: clear stored API key for a provider (or all providers if id is null).</summary>
     public static bool SignOut(AppConfig cfg, string? providerId = null)
     {
         var removed = false;
         foreach (var p in cfg.Providers)
         {
-            if (providerId is not null && p.Id != providerId) continue;
+            if (providerId is not null &&
+                !string.Equals(p.Id, providerId, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(p.Name, providerId, StringComparison.OrdinalIgnoreCase))
+                continue;
+
             if (!string.IsNullOrEmpty(p.ApiKey) && !p.ApiKey.StartsWith("env:", StringComparison.OrdinalIgnoreCase))
             {
                 p.ApiKey = "";
@@ -77,91 +72,38 @@ public static class Auth
         return removed;
     }
 
-    /// <summary>Interactive login: pick a provider preset or custom, then enter key.</summary>
-    public static void Login(AppConfig cfg)
+    /// <summary>Interactive sign-out picker when multiple providers are configured.</summary>
+    public static void InteractiveSignOut(AppConfig cfg)
     {
-        const string custom = "Custom (OpenAI-compatible)";
-        var choice = Ui.Choose("Choose a provider", Presets.All.Select(x => x.Name).Append(custom).Append("Sign out"));
-        if (choice == "Sign out")
+        var withStoredKeys = cfg.Providers
+            .Where(p => !string.IsNullOrEmpty(p.ApiKey) && !p.ApiKey.StartsWith("env:", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (withStoredKeys.Count == 0)
         {
-            HandleSignOut(cfg);
-            return;
-        }
-        if (choice == custom)
-        {
-            AddCustomProvider(cfg);
+            AnsiConsole.MarkupLine("[dim]No stored API keys to clear (environment variable keys are not stored in config).[/]");
             return;
         }
 
-        var preset = Presets.All.FirstOrDefault(x => x.Name == choice);
-        if (preset is null) return;
-
-        var pc = new ProviderConfig
+        if (withStoredKeys.Count == 1)
         {
-            Id = preset.Id,
-            Name = preset.Name,
-            Kind = preset.Kind,
-            BaseUrl = preset.BaseUrl,
-            Model = Ui.Ask("Model", preset.Model),
-        };
-
-        // Check env var first
-        if (preset.KeyEnv is not null && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(preset.KeyEnv)))
-        {
-            pc.ApiKey = "env:" + preset.KeyEnv;
-            AnsiConsole.MarkupLine($"[green]Found ${preset.KeyEnv} in your environment - using it.[/]");
-        }
-        else
-        {
-            pc.ApiKey = Ui.Ask("API key (or env:VAR_NAME)", secret: true, allowEmpty: true);
-        }
-
-        Save(cfg, pc);
-    }
-
-    static void AddCustomProvider(AppConfig cfg)
-    {
-        var pc = new ProviderConfig
-        {
-            Id = Ui.Ask("Short id (e.g. mylab)"),
-            Kind = "openai",
-            BaseUrl = Ui.Ask("Base URL (e.g. http://localhost:8000/v1)"),
-            Model = Ui.Ask("Model"),
-        };
-        pc.Name = pc.Id;
-        pc.ApiKey = Ui.Ask("API key (or env:VAR_NAME)", secret: true, allowEmpty: true);
-
-        Save(cfg, pc);
-    }
-
-    static void Save(AppConfig cfg, ProviderConfig pc)
-    {
-        cfg.Providers.RemoveAll(x => x.Id == pc.Id);
-        cfg.Providers.Add(pc);
-        cfg.ActiveProvider = pc.Id;
-        ConfigStore.Save(cfg);
-        AnsiConsole.MarkupLine($"[green]Saved.[/] Active provider: [bold]{Markup.Escape(pc.Name)}[/] / {Markup.Escape(pc.Model)}");
-    }
-
-    static void HandleSignOut(AppConfig cfg)
-    {
-        if (cfg.Providers.Count == 0)
-        {
-            AnsiConsole.MarkupLine("[dim]No providers configured.[/]");
+            SignOut(cfg, withStoredKeys[0].Id);
+            AnsiConsole.MarkupLine($"[dim]Signed out from [bold]{Markup.Escape(withStoredKeys[0].Name)}[/].[/]");
             return;
         }
 
+        const string all = "All providers";
         var choice = Ui.Choose("Sign out from which provider?",
-            cfg.Providers.Select(p => p.Name).Append("All"));
+            withStoredKeys.Select(p => p.Name).Append(all));
 
-        if (choice == "All")
+        if (choice == all)
         {
             SignOut(cfg);
-            AnsiConsole.MarkupLine("[dim]All API keys cleared.[/]");
+            AnsiConsole.MarkupLine("[dim]Signed out from all providers. Stored API keys cleared.[/]");
             return;
         }
 
-        var provider = cfg.Providers.First(x => x.Name == choice);
+        var provider = withStoredKeys.First(x => x.Name == choice);
         SignOut(cfg, provider.Id);
         AnsiConsole.MarkupLine($"[dim]Signed out from [bold]{Markup.Escape(provider.Name)}[/].[/]");
     }

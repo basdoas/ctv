@@ -58,4 +58,10 @@ public static class Questions
     public static void Remove(string id) => Current.RemoveAll(q => q.Id == id);
 
     public static void Clear() => Current.Clear();
+
+    public static void Delete(string name)
+    {
+        var path = PathFor(name);
+        if (File.Exists(path)) File.Delete(path);
+    }
 }

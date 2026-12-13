@@ -36,6 +36,10 @@ public static partial class VibeScreen
     static readonly Regex ReadBlock = new(@"<read_file\s+path=[""'](?<p>[^""']+)[""']\s*/?>|<read_file>(?<p2>.*?)</read_file>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex AskBlock = new(@"<ask_question\b[^>]*>(?<c>.*?)</ask_question>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex QuestionTag = new(@"<question>(?<t>.*?)</question>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex RememberBlock = new(@"<remember>(?<c>.*?)</remember>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex McpBlock = new(@"<mcp_call\s+server=[""'](?<s>[^""']+)[""']\s+tool=[""'](?<t>[^""']+)[""']\s*>.*?</mcp_call>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex GitBlock = new(@"<git_(?<op>status|diff|log|add|commit|branch|push|pull)(?:\s+[^/>]*)?(?:/>|>(?<c>.*?)</git_\k<op>>)", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex TodoBlock = new(@"<todo_(?<op>add|check|uncheck|remove|list)(?:\s+id=[""'](?<id>\d+)[""'])?\s*(?:/>|>(?<c>.*?)</todo_\k<op>>)", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // ── transcript API ──────────────────────────────────────────────────────
     public static void ClearTranscript()
@@ -362,6 +366,20 @@ public static partial class VibeScreen
             var q = QuestionTag.Match(m.Groups["c"].Value);
             return $"\n{ToolMarker}ask {(q.Success ? q.Groups["t"].Value.Trim() : "a question")}\n";
         });
+        text = RememberBlock.Replace(text, m => $"\n{ToolMarker}remember {m.Groups["c"].Value.Trim()}\n");
+        text = McpBlock.Replace(text, m => $"\n{ToolMarker}mcp {m.Groups["s"].Value}:{m.Groups["t"].Value}\n");
+        text = GitBlock.Replace(text, m =>
+        {
+            var op = m.Groups["op"].Value.ToLowerInvariant();
+            var arg = m.Groups["c"].Value.Trim();
+            return $"\n{ToolMarker}git {op}{(arg.Length > 0 ? " " + arg.Split('\n')[0] : "")}\n";
+        });
+        text = TodoBlock.Replace(text, m =>
+        {
+            var op = m.Groups["op"].Value.ToLowerInvariant();
+            var detail = m.Groups["id"].Success ? $"#{m.Groups["id"].Value}" : m.Groups["c"].Value.Trim();
+            return $"\n{ToolMarker}todo {op}{(detail.Length > 0 ? " " + detail : "")}\n";
+        });
 
         if (live)
         {
@@ -370,6 +388,8 @@ public static partial class VibeScreen
                      {
                          ("<write_file", "writing a file"), ("<edit_file", "editing a file"),
                          ("<bash>", "preparing a command"), ("<ask_question", "preparing a question"),
+                         ("<mcp_call", "calling an MCP tool"), ("<remember>", "saving a memory"),
+                         ("<git_", "preparing a git action"), ("<todo_", "updating todos"),
                      })
             {
                 int idx = text.LastIndexOf(open, StringComparison.OrdinalIgnoreCase);

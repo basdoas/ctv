@@ -5,6 +5,23 @@ using Ctv;
 
 Console.OutputEncoding = Encoding.UTF8;
 
+foreach (var a in args)
+{
+    if (a is "--version" or "-v")
+    {
+        Console.WriteLine($"ctv {Updater.CurrentVersion}");
+        return 0;
+    }
+    if (a is "--help" or "-h")
+    {
+        Console.WriteLine($"ctv {Updater.CurrentVersion} - cool terminal vibe client");
+        Console.WriteLine("Usage: ctv [--help] [--version]");
+        Console.WriteLine();
+        Console.WriteLine("Start ctv in an interactive terminal and type /help for in-app slash commands.");
+        return 0;
+    }
+}
+
 if (Console.IsInputRedirected || Console.IsOutputRedirected)
 {
     Console.Error.WriteLine("ctv needs an interactive terminal (stdin and stdout must not be redirected).");
@@ -33,7 +50,11 @@ catch (Exception)
 CancellationTokenSource? gen = null;
 long lastCtrlC = 0;
 
-AppDomain.CurrentDomain.ProcessExit += (_, _) => VibeScreen.ExitAltScreen();
+AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+{
+    McpManager.StopAll();
+    VibeScreen.ExitAltScreen();
+};
 VibeScreen.EnterAltScreen();
 VibeScreen.RedrawScreen(cfg);
 
@@ -100,7 +121,7 @@ try
     var updateTask = Updater.CheckAndApplyAsync(cfg, manual: false, CancellationToken.None);
     _ = updateTask.ContinueWith(t =>
     {
-        if (t.Status == TaskStatus.RanToCompletion && t.Result.Updated)
+        if (t.Status == TaskStatus.RanToCompletion && (t.Result.Updated || t.Result.HasNotice))
             VibeScreen.Flash(t.Result.Message, 8000);
     });
 
@@ -108,7 +129,7 @@ try
     {
         var line = VibeScreen.ReadComposer(cfg);
         if (line is null) break;
-        if (!updateNoticeShown && updateTask.IsCompletedSuccessfully && updateTask.Result.Updated)
+        if (!updateNoticeShown && updateTask.IsCompletedSuccessfully && (updateTask.Result.Updated || updateTask.Result.HasNotice))
         {
             VibeScreen.AddMessage(new ChatMessage("system", updateTask.Result.Message), cfg);
             updateNoticeShown = true;
@@ -157,6 +178,9 @@ try
                 VibeScreen.Rebuild(history, cfg);
                 VibeScreen.AddMessage(new ChatMessage("system", $"Conversation loaded ({history.Count} messages)."), cfg);
             }
+
+            var extPrompt = Commands.ConsumePendingPrompt();
+            if (extPrompt is not null) await Send(extPrompt);
             continue;
         }
 
@@ -201,11 +225,13 @@ try
 }
 catch (Exception ex)
 {
+    McpManager.StopAll();
     VibeScreen.ExitAltScreen();
     Console.Error.WriteLine($"ctv crashed: {ex}");
     return 1;
 }
 
+McpManager.StopAll();
 VibeScreen.ExitAltScreen();
 Console.WriteLine("bye 👋");
 return 0;

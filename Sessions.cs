@@ -22,8 +22,10 @@ public static class Sessions
     public static void Save(string name, List<ChatMessage> history)
     {
         Directory.CreateDirectory(Dir);
+        var path = PathFor(name);
         var json = JsonSerializer.Serialize(history, ConfigJson.Default.ListChatMessage);
-        File.WriteAllText(PathFor(name), json);
+        File.WriteAllText(path, json);
+        Platform.SetOwnerReadWrite(path);
     }
 
     public static List<ChatMessage>? Load(string name)
@@ -49,6 +51,8 @@ public static class Sessions
     {
         var path = PathFor(name);
         if (File.Exists(path)) File.Delete(path);
+        Todos.Delete(name);
+        Questions.Delete(name);
     }
 }
 

@@ -14,6 +14,12 @@ public static class SystemPrompts
             ? $"\nPERSISTENT MEMORIES:\n" + string.Join("\n", memories.Select(m => $"- {m}"))
             : "";
 
+        var skills = Skills.LoadAll();
+        var skillsBlock = skills.Count > 0
+            ? "\nINSTALLED SKILLS:\n" + string.Join("\n\n", skills.Select(s =>
+                $"### Skill: {s.Name}\n{(s.Content.Length > 4000 ? s.Content[..4000] + "\n... [truncated]" : s.Content)}"))
+            : "";
+
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
         if (string.IsNullOrEmpty(desktop) || !Directory.Exists(desktop))
@@ -69,6 +75,31 @@ file content here
 5. Save a persistent memory across sessions:
 <remember>fact or preference to remember</remember>
 
+6. Git operations (gated independently from shell):
+<git_status />
+<git_diff path="optional/file.cs" />
+<git_log count="10" />
+<git_branch />
+<git_add>.</git_add>
+<git_commit>commit message</git_commit>
+<git_push />
+<git_pull />
+
+7. Session todo tracking:
+<todo_add>task description</todo_add>
+<todo_check id="1" />
+<todo_uncheck id="1" />
+<todo_remove id="1" />
+<todo_list />
+
+8. Ask the user a structured clarifying question (pauses and opens a native picker/input dialog):
+<ask_question id="q1" type="choice">
+  <question>Which option do you prefer?</question>
+  <option label="Option A">Description of A</option>
+  <option label="Option B">Description of B</option>
+  <other>true</other>
+</ask_question>
+
 RULES:
 - When asked to perform an action on the machine, output the appropriate tool tag.
 - NEVER pretend an action succeeded before you receive the tool execution result from the system.
@@ -77,7 +108,7 @@ RULES:
 
 STEP BUDGET:
 {{stepBlock}}
-{{memoryBlock}}
+{{memoryBlock}}{{skillsBlock}}
 """;
     }
 }

@@ -142,10 +142,14 @@ public static class MarketplaceManager
         if (plugin is null) return false;
 
         // Add MCP servers to config
+        bool addedMcp = false;
         foreach (var mcp in plugin.McpServers)
         {
             if (!cfg.Mcp.Servers.Any(s => string.Equals(s.Name, mcp.Name, StringComparison.OrdinalIgnoreCase)))
+            {
                 cfg.Mcp.Servers.Add(mcp);
+                addedMcp = true;
+            }
         }
 
         // Add extension commands
@@ -154,7 +158,22 @@ public static class MarketplaceManager
             SaveExtensionCommand(cmd);
         }
 
+        // Install Agent Skills (SKILL.md)
+        foreach (var skill in plugin.Skills)
+        {
+            var skillPath = Path.IsPathRooted(skill.File)
+                ? skill.File
+                : Path.Combine(entry.LocalPath, skill.File);
+            var skillName = string.IsNullOrWhiteSpace(skill.Name) ? plugin.Name : skill.Name;
+            Skills.Install(skillName, skillPath);
+        }
+
         ConfigStore.Save(cfg);
+        if (addedMcp)
+        {
+            McpManager.StopAll();
+            McpManager.StartAll(cfg);
+        }
         return true;
     }
 
@@ -199,8 +218,7 @@ public static class MarketplaceManager
 
     static void SaveExtensionCommand(ExtensionCommand cmd)
     {
-        var extDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".config", "ctv", "extensions");
+        var extDir = Extensions.Dir;
         Directory.CreateDirectory(extDir);
         var file = Path.Combine(extDir, $"{cmd.Name}.json");
         try

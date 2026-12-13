@@ -14,6 +14,8 @@ public class QuestionToolsTests
         Assert.Single(questions);
         Assert.Equal("q1", questions[0].Id);
         Assert.Equal("Pick one?", questions[0].Question);
+        Assert.Single(questions[0].Options);
+        Assert.Equal("A — First", questions[0].Options[0]);
     }
 
     [Fact]

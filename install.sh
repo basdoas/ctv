@@ -60,6 +60,9 @@ if [ "$ACTION" = "uninstall" ]; then
   else
     warn "$TARGET not found (was ctv installed with a different --prefix, or with dnf?)"
   fi
+  rm -f "${PREFIX}/share/bash-completion/completions/ctv" \
+        "${PREFIX}/share/zsh/site-functions/_ctv" \
+        "${PREFIX}/share/fish/vendor_completions.d/ctv.fish"
   CONF="${XDG_CONFIG_HOME:-$HOME/.config}/ctv"
   if [ "$PURGE" -eq 1 ]; then
     rm -rf "$CONF"
@@ -101,6 +104,14 @@ install_binary() { # install_binary PATH
   esac
 }
 
+install_completions() { # install_completions DIR
+  local cdir="$1"
+  [ -d "$cdir" ] || return 0
+  [ -f "$cdir/ctv.bash" ] && install -D -m 0644 "$cdir/ctv.bash" "${PREFIX}/share/bash-completion/completions/ctv"
+  [ -f "$cdir/ctv.zsh" ]  && install -D -m 0644 "$cdir/ctv.zsh"  "${PREFIX}/share/zsh/site-functions/_ctv"
+  [ -f "$cdir/ctv.fish" ] && install -D -m 0644 "$cdir/ctv.fish" "${PREFIX}/share/fish/vendor_completions.d/ctv.fish"
+}
+
 download_prebuilt() {
   local asset="ctv-linux-${ARCH}.tar.gz" base
   if [ "$VERSION" = "latest" ]; then
@@ -123,6 +134,7 @@ download_prebuilt() {
   tar -xzf "$TMP/${asset}" -C "$TMP" || die "could not unpack ${asset}"
   [ -f "$TMP/ctv" ] || die "the archive does not contain the ctv binary"
   install_binary "$TMP/ctv"
+  install_completions "$TMP/completions"
 }
 
 build_from_source() {
@@ -148,6 +160,7 @@ build_from_source() {
   dotnet publish "$src/ctv.csproj" -c Release -r "linux-${ARCH}" -o "$TMP/out" >/dev/null \
     || die "build failed (run it without the installer to see the compiler output)"
   install_binary "$TMP/out/ctv"
+  install_completions "$src/packaging/completions"
 }
 
 # ── go ──────────────────────────────────────────────────────────────────────

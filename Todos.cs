@@ -83,4 +83,10 @@ public static class Todos
     }
 
     public static void Clear() => Current.Clear();
+
+    public static void Delete(string name)
+    {
+        var path = PathFor(name);
+        if (File.Exists(path)) File.Delete(path);
+    }
 }
