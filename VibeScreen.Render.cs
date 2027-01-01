@@ -15,6 +15,7 @@ public sealed class TranscriptEntry
     internal int Dropped;
     internal int Version;
     internal bool Live;
+    internal bool HasToolCalls;
     internal int CacheW = -1;
     internal int CacheVersion = -1;
     internal string CacheTheme = "";
@@ -91,6 +92,7 @@ public static partial class VibeScreen
         {
             "user" => m.Content.StartsWith("[Tool Result", StringComparison.Ordinal) ? "tool" : "user",
             "assistant" => "assistant",
+            "tool" => "tool",
             _ => "system",
         };
         var active = _cfg?.Active();
@@ -146,7 +148,17 @@ public static partial class VibeScreen
         {
             e.Live = false;
             e.Version++;
-            if (!keep || e.Text.Length == 0) _entries.Remove(e);
+            if (!keep || (e.Text.Length == 0 && !e.HasToolCalls)) _entries.Remove(e);
+            _dirty = true;
+        }
+    }
+
+    internal static void MarkAssistantToolCalls(TranscriptEntry e)
+    {
+        lock (Gate)
+        {
+            e.HasToolCalls = true;
+            e.Version++;
             _dirty = true;
         }
     }
@@ -155,7 +167,7 @@ public static partial class VibeScreen
     {
         lock (Gate)
         {
-            e.Raw.Add(line);
+            e.Raw.Add(AnsiText.Clean(line, keepNewlines: false));
             if (e.Raw.Count > MaxRawLines)
             {
                 e.Raw.RemoveRange(0, 100);

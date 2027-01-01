@@ -48,6 +48,7 @@ catch (Exception)
 }
 
 CancellationTokenSource? gen = null;
+bool exitRequested = false;
 long lastCtrlC = 0;
 
 AppDomain.CurrentDomain.ProcessExit += (_, _) =>
@@ -78,7 +79,9 @@ Console.CancelKeyPress += (_, e) =>
     long now = Environment.TickCount64;
     if (now - lastCtrlC < 1500)
     {
-        VibeScreen.ForceExit(); // pressed twice while something is stuck
+        // Cancel and leave at the next loop boundary so correlated tool results can be saved.
+        exitRequested = true;
+        try { g.Cancel(); } catch (ObjectDisposedException) { }
         return;
     }
     lastCtrlC = now;
@@ -127,6 +130,7 @@ try
 
     while (true)
     {
+        if (exitRequested) break;
         var line = VibeScreen.ReadComposer(cfg);
         if (line is null) break;
         if (!updateNoticeShown && updateTask.IsCompletedSuccessfully && (updateTask.Result.Updated || updateTask.Result.HasNotice))
@@ -272,6 +276,7 @@ string StepStatus(int step, int maxSteps)
 
 async Task Send(string text)
 {
+    if (exitRequested) return;
     var pc = cfg.Active();
     if (pc is null)
     {
@@ -282,12 +287,6 @@ async Task Send(string text)
     var userMsg = new ChatMessage("user", text);
     history.Add(userMsg);
     VibeScreen.AddMessage(userMsg, cfg);
-
-    // ── chat compression ──
-    if (cfg.MaxContextTokens > 0)
-    {
-        history = ChatCompressor.Compress(history, cfg.MaxContextTokens);
-    }
 
     var systemPrompt = SystemPrompts.Build(cfg);
 
@@ -310,6 +309,7 @@ async Task Send(string text)
         gen = cts;
         bool canceled = false;
         bool failed = false;
+        var nativeCalls = new List<AgentToolCall>();
         var live = VibeScreen.BeginAssistant(cfg);
         VibeScreen.SetBusy(step == 0 ? "thinking" : "working");
 
@@ -341,34 +341,67 @@ async Task Send(string text)
                 try
                 {
                     var provider = Providers.Create(attemptConfig);
-                    await using var e = provider.StreamAsync(history, systemPrompt, cts.Token).GetAsyncEnumerator(cts.Token);
-
+                    var providerHistory = cfg.MaxContextTokens > 0
+                        ? ChatCompressor.Compress(history, cfg.MaxContextTokens)
+                        : history;
                     bool first = true;
                     var clock = Stopwatch.StartNew();
                     long lastPaint = 0;
-                    while (await e.MoveNextAsync())
+
+                    void ActivateResponse()
                     {
-                        answer.Append(e.Current);
-                        if (first)
+                        if (!first) return;
+                        if (attemptIdx > 0)
                         {
-                            if (attemptIdx > 0)
-                            {
-                                var prevName = pc.Name;
-                                candidate.Model = effectiveModel;
-                                pc = candidate;
-                                cfg.ActiveProvider = candidate.Id;
-                                ConfigStore.Save(cfg);
-                                VibeScreen.RedrawScreen(cfg);
-                                VibeScreen.Flash($"Quota reached on {prevName} → switched to {candidate.Name} ({effectiveModel})", 6000);
-                            }
-                            VibeScreen.SetBusy("writing");
-                            first = false;
+                            var prevName = pc.Name;
+                            candidate.Model = effectiveModel;
+                            pc = candidate;
+                            cfg.ActiveProvider = candidate.Id;
+                            ConfigStore.Save(cfg);
+                            VibeScreen.RedrawScreen(cfg);
+                            VibeScreen.Flash($"Quota reached on {prevName} → switched to {candidate.Name} ({effectiveModel})", 6000);
                         }
+                        VibeScreen.SetBusy("writing");
+                        first = false;
+                    }
+
+                    void AppendDelta(string delta)
+                    {
+                        answer.Append(delta);
+                        ActivateResponse();
                         if (clock.ElapsedMilliseconds - lastPaint >= 50)
                         {
                             VibeScreen.UpdateAssistant(live, answer.ToString());
                             lastPaint = clock.ElapsedMilliseconds;
                         }
+                    }
+
+                    if (provider is IChatProviderWithTools structuredProvider)
+                    {
+                        const string nativePrompt = "\n\nNATIVE TOOL CALLING: Use the provided structured tools for local actions. Do not emit XML tool tags when a structured tool is available. Tool results will be returned with their call IDs.";
+                        await using var e = structuredProvider.StreamWithToolsAsync(
+                            providerHistory,
+                            systemPrompt + nativePrompt,
+                            AgentToolCatalog.Create(),
+                            cts.Token).GetAsyncEnumerator(cts.Token);
+                        while (await e.MoveNextAsync())
+                        {
+                            if (!string.IsNullOrEmpty(e.Current.TextDelta)) AppendDelta(e.Current.TextDelta);
+                            if (e.Current.ToolCalls is { Count: > 0 })
+                            {
+                                ActivateResponse();
+                                nativeCalls.AddRange(e.Current.ToolCalls);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var legacyHistory = NativeAgentRuntime.ForLegacyProvider(history);
+                        if (cfg.MaxContextTokens > 0)
+                            legacyHistory = ChatCompressor.Compress(legacyHistory, cfg.MaxContextTokens);
+                        await using var e = provider.StreamAsync(
+                            legacyHistory, systemPrompt, cts.Token).GetAsyncEnumerator(cts.Token);
+                        while (await e.MoveNextAsync()) AppendDelta(e.Current);
                     }
 
                     lastError = null;
@@ -377,6 +410,7 @@ async Task Send(string text)
                 catch (Exception ex) when (
                     ex is not OperationCanceledException &&
                     answer.Length == 0 &&
+                    nativeCalls.Count == 0 &&
                     attemptIdx < attempts.Count - 1 &&
                     AccountRouter.IsQuotaOrRateLimitError(ex))
                 {
@@ -426,7 +460,7 @@ async Task Send(string text)
             break;
         }
 
-        if (fullAnswer.Length == 0)
+        if (fullAnswer.Length == 0 && nativeCalls.Count == 0)
         {
             VibeScreen.EndAssistant(live, keep: false);
             if (step == 0) history.RemoveAt(history.Count - 1);
@@ -434,17 +468,29 @@ async Task Send(string text)
             break;
         }
 
+        if (nativeCalls.Count > 0) VibeScreen.MarkAssistantToolCalls(live);
         VibeScreen.UpdateAssistant(live, fullAnswer);
         VibeScreen.EndAssistant(live, keep: true);
-        history.Add(new ChatMessage("assistant", fullAnswer));
+        var assistantMessage = nativeCalls.Count > 0
+            ? NativeAgentRuntime.ToAssistantMessage(fullAnswer, nativeCalls)
+            : new ChatMessage("assistant", fullAnswer);
+        history.Add(assistantMessage);
+        bool hasToolResponse = nativeCalls.Count > 0 || AgentToolCallParser.HasToolCalls(fullAnswer);
 
-        Sessions.Save("current", history);
-        Todos.Save("current");
-        Questions.Save("current");
+        // Tool responses are persisted only after correlated results exist. A forced exit during
+        // tool execution must not leave an unmatched native tool_call in current.json.
+        if (!hasToolResponse)
+        {
+            Sessions.Save("current", history);
+            Todos.Save("current");
+            Questions.Save("current");
+        }
         CodeBlocks.Parse(fullAnswer);
 
         // ── questions the AI wants answered ─────────────────────────────
-        var newQuestions = QuestionTools.ParseQuestions(fullAnswer);
+        var newQuestions = !hasToolResponse
+            ? QuestionTools.ParseQuestions(fullAnswer)
+            : new List<PendingQuestion>();
         foreach (var q in newQuestions) Questions.Add(q);
         Questions.Save("current");
 
@@ -468,26 +514,37 @@ async Task Send(string text)
         }
 
         // ── tool calls (files, shell, git, MCP) ─────────────────────────
-        if (!AgentTools.HasToolCalls(fullAnswer)) break;
+        if (!hasToolResponse) break;
 
         var toolCts = new CancellationTokenSource();
         gen = toolCts;
         VibeScreen.SetBusy("running tools");
-        string? toolResults = null;
+        AgentToolBatch? batch = null;
         bool toolsFailed = false;
+        bool toolsCancelled = false;
+        IReadOnlyList<AgentToolCall> callsForBatch = nativeCalls.Count > 0
+            ? nativeCalls
+            : AgentToolCallParser.Parse(fullAnswer);
         try
         {
-            toolResults = await VibeScreen.CaptureAsync<string?>(
-                () => AgentTools.ExecuteToolCallsAsync(fullAnswer, cfg, toolCts.Token));
+            batch = nativeCalls.Count > 0
+                ? await VibeScreen.CaptureAsync(
+                    () => NativeAgentRuntime.ExecuteCallsAsync(
+                        nativeCalls, cfg, Math.Max(0, cfg.MaxToolCallsPerTurn), toolCts.Token))
+                : await VibeScreen.CaptureAsync(
+                    () => NativeAgentRuntime.ExecuteAsync(
+                        fullAnswer, cfg, Math.Max(0, cfg.MaxToolCallsPerTurn), toolCts.Token));
         }
         catch (OperationCanceledException)
         {
-            toolsFailed = true;
+            toolsCancelled = true;
+            batch = NativeAgentRuntime.CreateCancelledBatch(callsForBatch, "Tool execution interrupted.");
             VibeScreen.AddMessage(new ChatMessage("system", "(tool execution interrupted)"), cfg);
         }
         catch (Exception ex)
         {
             toolsFailed = true;
+            batch = NativeAgentRuntime.CreateCancelledBatch(callsForBatch, $"Tool execution failed: {ex.Message}");
             VibeScreen.AddMessage(new ChatMessage("system", $"Error: tool execution failed: {ex.Message}"), cfg);
         }
         finally
@@ -497,17 +554,39 @@ async Task Send(string text)
             VibeScreen.SetBusy(null);
         }
 
-        if (toolsFailed || string.IsNullOrEmpty(toolResults)) break;
+        if (batch is null || batch.Calls.Count == 0) break;
+        if (batch.Results.Count == 0)
+            batch = NativeAgentRuntime.CreateCancelledBatch(callsForBatch, "No tool calls were executed.");
 
-        // Tell the model where it is in its step budget; the line is also visible to the user in the tool-result block.
-        toolResults = toolResults + "\n\n" + StepStatus(step, maxSteps);
-        var toolMsg = new ChatMessage("user", toolResults);
-        history.Add(toolMsg);
-        VibeScreen.AddMessage(toolMsg, cfg);
+        if (nativeCalls.Count > 0)
+        {
+            for (int i = 0; i < batch.Results.Count; i++)
+            {
+                var toolMsg = NativeAgentRuntime.ToToolMessage(batch.Results[i]);
+                if (i == batch.Results.Count - 1 && !batch.Cancelled)
+                    toolMsg = toolMsg with { Content = toolMsg.Content + "\n\n" + StepStatus(step, maxSteps) };
+                history.Add(toolMsg);
+                VibeScreen.AddMessage(toolMsg, cfg);
+            }
+            if (batch.Truncated)
+                VibeScreen.AddMessage(new ChatMessage("system", "Tool call budget reached; remaining calls were not executed."), cfg);
+        }
+        else
+        {
+            // Legacy providers receive the same ordered results as a normal user/context message.
+            string toolResults = NativeAgentRuntime.FormatResults(batch) + "\n\n" + StepStatus(step, maxSteps);
+            var toolMsg = new ChatMessage("user", toolResults);
+            history.Add(toolMsg);
+            VibeScreen.AddMessage(toolMsg, cfg);
+        }
 
         Sessions.Save("current", history);
         Todos.Save("current");
         Questions.Save("current");
+
+        if (batch.Cancelled && !toolsCancelled && !toolsFailed)
+            VibeScreen.AddMessage(new ChatMessage("system", "(tool execution interrupted)"), cfg);
+        if (toolsFailed || toolsCancelled || batch.Cancelled) break;
 
         if (limited && step == maxSteps - 1)
             VibeScreen.AddMessage(new ChatMessage("system", $"Stopped after {maxSteps} steps (change the limit in /settings). Send a message to continue."), cfg);

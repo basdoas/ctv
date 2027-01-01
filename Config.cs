@@ -39,6 +39,8 @@ public sealed class AppConfig
     /// 0 turns the limit off. The agent is told this value (system prompt and tool results).
     /// </summary>
     public int MaxSteps { get; set; } = 8;
+    /// <summary>Maximum individual tool calls executed from one model response. Zero means unlimited.</summary>
+    public int MaxToolCallsPerTurn { get; set; } = NativeAgentRuntime.DefaultMaxToolCallsPerTurn;
     /// <summary>Approximate tokens per message for context estimation (chars / 4).</summary>
     public int MaxContextTokens { get; set; } = 8192;
     public List<ProviderConfig> Providers { get; set; } = new();
@@ -61,6 +63,8 @@ public sealed class AppConfig
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(AppConfig))]
 [JsonSerializable(typeof(List<ChatMessage>))]
+[JsonSerializable(typeof(List<AgentToolCall>))]
+[JsonSerializable(typeof(AgentToolCall))]
 [JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(List<TodoItem>))]
 [JsonSerializable(typeof(List<PendingQuestion>))]

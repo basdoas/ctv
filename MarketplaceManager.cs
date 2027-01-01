@@ -141,6 +141,32 @@ public static class MarketplaceManager
             string.Equals(p.Name, pluginName, StringComparison.OrdinalIgnoreCase));
         if (plugin is null) return false;
 
+        var approval = SafetyGate.RequestApproval(
+            $"plugin:install:{plugin.Name}",
+            $"Install plugin '{plugin.Name}' and its commands, skills, and MCP servers",
+            cfg,
+            forceApproval: true);
+        if (approval == PermissionOutcome.Deny) return false;
+
+        var marketplaceRoot = SafetyPolicies.CanonicalizePath(entry.LocalPath);
+        foreach (var cmd in plugin.Commands) SessionName.Validate(cmd.Name);
+        foreach (var mcp in plugin.McpServers)
+        {
+            if (string.IsNullOrWhiteSpace(mcp.Name) || mcp.Name.Contains(':'))
+                throw new InvalidOperationException("MCP server names must be non-empty and cannot contain ':'.");
+        }
+
+        var skillPaths = plugin.Skills.Select(skill =>
+        {
+            var path = Path.IsPathRooted(skill.File)
+                ? skill.File
+                : Path.Combine(entry.LocalPath, skill.File);
+            var canonical = SafetyPolicies.CanonicalizePath(path);
+            if (!SafetyPolicies.IsUnderDirectory(canonical, marketplaceRoot))
+                throw new InvalidOperationException($"Skill path escapes the marketplace directory: {skill.File}");
+            return (Skill: skill, Path: canonical);
+        }).ToList();
+
         // Add MCP servers to config
         bool addedMcp = false;
         foreach (var mcp in plugin.McpServers)
@@ -159,11 +185,8 @@ public static class MarketplaceManager
         }
 
         // Install Agent Skills (SKILL.md)
-        foreach (var skill in plugin.Skills)
+        foreach (var (skill, skillPath) in skillPaths)
         {
-            var skillPath = Path.IsPathRooted(skill.File)
-                ? skill.File
-                : Path.Combine(entry.LocalPath, skill.File);
             var skillName = string.IsNullOrWhiteSpace(skill.Name) ? plugin.Name : skill.Name;
             Skills.Install(skillName, skillPath);
         }
@@ -220,7 +243,7 @@ public static class MarketplaceManager
     {
         var extDir = Extensions.Dir;
         Directory.CreateDirectory(extDir);
-        var file = Path.Combine(extDir, $"{cmd.Name}.json");
+        var file = Path.Combine(extDir, $"{SessionName.Validate(cmd.Name)}.json");
         try
         {
             File.WriteAllText(file, JsonSerializer.Serialize(cmd, ConfigJson.Default.ExtensionCommand));

@@ -67,7 +67,7 @@ On first start ctv walks you through adding a provider. Everything can be change
 | `/theme` | pick a theme (`aurora`, `tokyo`, `dracula`, `nord`, `sunset`, `ocean`, `neon`, `mono`) |
 | `/system` | edit the system prompt |
 | `/config` | show config file, version, and providers |
-| `/settings` | interactive settings menu (theme, step limit, sampling, auto-approve, auto-update) |
+| `/settings` | interactive settings menu (theme, agent step/tool-call limits, sampling, auto-approve, auto-update) |
 | `/permissions` | view and manage safety allow-list, auto-approve, and trusted folders |
 | `/trust` | manage trusted folders outside the working directory (`add`, `remove`, `clear`) |
 | `/todos` | view and manage session todos (`add`, `done`, `undo`, `rm`, `clear`) |
@@ -94,6 +94,8 @@ On first start ctv walks you through adding a provider. Everything can be change
   !git status
   !dotnet test  explain the failing test
   ```
+- **Native agent runtime**: OpenAI-compatible HTTP providers receive CTV's own structured tool schemas. Calls have stable IDs, execute in source order, return correlated results, and are bounded per response. Other providers retain the XML compatibility path; the native runtime does not require or wrap `agy`.
+- **Workspace tools**: `list_dir`, `grep`, and `glob` provide read-only directory exploration in addition to file, shell, Git, todo, memory, and MCP tools.
 
 ## Safety & Permissions
 
@@ -101,7 +103,9 @@ Every file read and shell execution is protected by a safety gate:
 1. **Allow once**: Run the action this one time.
 2. **Allow in this session**: Trust the action until ctv exits or `/clear`.
 3. **Always allow this action**: Persist this exact command or action to `~/.config/ctv/config.json`.
-4. **Always allow everything (auto-mode)**: Auto-approve all future actions.
+4. **Always allow everything (auto-mode)**: Auto-approve future actions, except operations that always require fresh approval.
+
+File access is confined to the current working directory and explicitly trusted folders; symbolic links are resolved before the check. Read approvals are path-specific, so approving one file does not approve every file. The native runtime executes calls in response order, correlates each result with its call ID, and stops at the configured per-response call budget. Dangerous shell commands, mutating Git operations, MCP startup, plugin installation, and model-requested persistent memory writes require fresh approval even in auto-mode.
 
 Use `/permissions` to inspect, edit, or reset your allow-list at any time.
 

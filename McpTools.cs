@@ -88,6 +88,10 @@ public static class McpTools
                 sb.AppendLine("```");
                 sb.AppendLine();
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 AnsiConsole.MarkupLine($"[red]MCP error:[/] {Markup.Escape(ex.Message)}");

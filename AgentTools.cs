@@ -51,6 +51,8 @@ public static class AgentTools
                 continue;
             }
 
+            fullPath = resolvedPath;
+
             var outcome = SafetyGate.RequestApproval(
                 $"file:write:{fullPath}",
                 $"Write file ({content.Length} chars): {fullPath}",
@@ -79,6 +81,10 @@ public static class AgentTools
                 sb.AppendLine($"[Tool Result: write_file path=\"{rawPath}\"]");
                 sb.AppendLine($"Wrote {content.Length} chars to {fullPath}.");
                 sb.AppendLine();
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -126,6 +132,8 @@ public static class AgentTools
                 sb.AppendLine();
                 continue;
             }
+
+            fullPath = resolvedPath;
 
             var outcome = SafetyGate.RequestApproval(
                 $"file:write:{fullPath}",
@@ -183,6 +191,10 @@ public static class AgentTools
                 sb.AppendLine("Edited " + fullPath + " (" + count + " occurrence(s) found).");
                 sb.AppendLine();
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 AnsiConsole.MarkupLine($"[red]Error editing file:[/] {Markup.Escape(ex.Message)}");
@@ -206,7 +218,7 @@ public static class AgentTools
                 continue;
             }
 
-            var (pathSafe, _, pathReason) = SafetyPolicies.CheckFilePath(fullPath, cfg);
+            var (pathSafe, resolvedPath, pathReason) = SafetyPolicies.CheckFilePath(fullPath, cfg);
             if (!pathSafe)
             {
                 SafetyPolicies.Audit("file:read", $"BLOCKED path traversal: {rawPath} -> {fullPath}", false);
@@ -218,8 +230,10 @@ public static class AgentTools
                 continue;
             }
 
+            fullPath = resolvedPath;
+
             var outcome = SafetyGate.RequestApproval(
-                SafetyGate.FileReadKey,
+                SafetyGate.FileReadPathKey(fullPath),
                 $"Read file: {fullPath}",
                 cfg);
 
@@ -256,6 +270,10 @@ public static class AgentTools
                 sb.AppendLine("```");
                 sb.AppendLine();
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 AnsiConsole.MarkupLine($"[red]Error reading file:[/] {Markup.Escape(ex.Message)}");
@@ -270,17 +288,7 @@ public static class AgentTools
         {
             var rawCmd = match.Groups[1].Value.Trim();
 
-            var (isDangerous, dangerReason) = SafetyPolicies.CheckShellCommand(rawCmd);
-            if (isDangerous)
-            {
-                SafetyPolicies.Audit("shell", $"BLOCKED dangerous command: {rawCmd}", false);
-                results.Add(("bash", rawCmd, false));
-                sb.AppendLine($"[Tool Result: bash command=\"{rawCmd}\"]");
-                sb.AppendLine($"Blocked: {dangerReason}");
-                sb.AppendLine();
-                continue;
-            }
-
+            // ToolRunner applies the same dangerous-command policy as direct ! commands.
             var (allowed, exitCode, output) = await ToolRunner.ExecuteCommandAsync(rawCmd, cfg, ct);
 
             if (allowed)
@@ -332,7 +340,22 @@ public static class AgentTools
             var memoryText = match.Groups["text"].Value.Trim();
             if (string.IsNullOrEmpty(memoryText)) continue;
 
+            var memoryApproval = SafetyGate.RequestApproval(
+                $"memory:write:{memoryText}",
+                $"Save persistent memory: {memoryText}",
+                cfg,
+                forceApproval: true);
+            if (memoryApproval == PermissionOutcome.Deny)
+            {
+                results.Add(("memory", memoryText, false));
+                sb.AppendLine("[Tool Result: remember]");
+                sb.AppendLine("Permission denied by user; memory was not saved.");
+                sb.AppendLine();
+                continue;
+            }
+
             Memories.Add(memoryText);
+            results.Add(("memory", memoryText, true));
             AnsiConsole.MarkupLine($"[green]✓ Memory saved:[/] [bold]{Markup.Escape(memoryText)}[/]");
             sb.AppendLine($"[Tool Result: remember]");
             sb.AppendLine($"Memory saved: {memoryText}");

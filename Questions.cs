@@ -29,7 +29,7 @@ public static class Questions
         }
     }
 
-    public static string PathFor(string name) => Path.Combine(Dir, name + ".json");
+    public static string PathFor(string name) => Path.Combine(Dir, SessionName.Validate(name) + ".json");
 
     /// <summary>Current session's pending questions.</summary>
     public static List<PendingQuestion> Current { get; private set; } = new();

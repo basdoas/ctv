@@ -5,7 +5,14 @@ using System.Text.Json;
 
 namespace Ctv;
 
-public sealed record ChatMessage(string Role, string Content); // Role: "user" | "assistant"
+public sealed record ChatMessage(string Role, string Content)
+{
+    // Optional structured fields are used only by providers with native tool calling.
+    // Legacy providers continue to use Role + Content exactly as before.
+    public List<AgentToolCall>? ToolCalls { get; init; }
+    public string? ToolCallId { get; init; }
+    public bool ToolError { get; init; }
+}
 
 public interface IChatProvider
 {
@@ -14,7 +21,8 @@ public interface IChatProvider
 
 public static class Providers
 {
-    static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    // The timeout covers connection/response headers; streaming reads remain cancellable by the caller.
+    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(2) };
 
     public static IChatProvider Create(ProviderConfig p) => p.Kind switch
     {
@@ -25,22 +33,39 @@ public static class Providers
         _ => new OpenAiCompatProvider(p),
     };
 
-    /// <summary>Sends the request and yields the payload of every SSE "data:" line.</summary>
+    /// <summary>Sends a request and assembles complete SSE data events, including multiline JSON.</summary>
     internal static async IAsyncEnumerable<string> PostSse(HttpRequestMessage req, [EnumeratorCancellation] CancellationToken ct)
     {
         using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!resp.IsSuccessStatusCode)
         {
             var body = await resp.Content.ReadAsStringAsync(ct);
-            throw new InvalidOperationException($"HTTP {(int)resp.StatusCode}: {body}");
+            throw new InvalidOperationException($"HTTP {(int)resp.StatusCode}: {AnsiText.Clean(body, false)}");
         }
 
         await using var stream = await resp.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream);
+        var dataLines = new List<string>();
         while (await reader.ReadLineAsync(ct) is { } line)
         {
-            if (line.StartsWith("data:", StringComparison.Ordinal))
-                yield return line[5..].Trim();
+            if (line.Length == 0)
+            {
+                if (dataLines.Count == 0) continue;
+                string payload = string.Join("\n", dataLines);
+                dataLines.Clear();
+                if (payload.Length > 0) yield return payload;
+                continue;
+            }
+            if (line.StartsWith(':')) continue; // SSE comment/keepalive
+            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+            string value = line[5..];
+            if (value.StartsWith(' ')) value = value[1..];
+            dataLines.Add(value);
+        }
+        if (dataLines.Count > 0)
+        {
+            string payload = string.Join("\n", dataLines);
+            if (payload.Length > 0) yield return payload;
         }
     }
 
@@ -136,12 +161,114 @@ public static class Providers
 }
 
 /// <summary>OpenAI, NVIDIA NIM, Mistral, OpenRouter, Groq, Ollama, LM Studio... anything speaking /chat/completions.</summary>
-sealed class OpenAiCompatProvider(ProviderConfig p) : IChatProvider
+sealed class OpenAiCompatProvider(ProviderConfig p) : IChatProviderWithTools
 {
     public async IAsyncEnumerable<string> StreamAsync(
         IReadOnlyList<ChatMessage> history, string system, [EnumeratorCancellation] CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Post, p.BaseUrl.TrimEnd('/') + "/chat/completions")
+        await foreach (var item in StreamWithToolsAsync(history, system, Array.Empty<AgentToolDefinition>(), ct))
+            if (!string.IsNullOrEmpty(item.TextDelta)) yield return item.TextDelta;
+    }
+
+    public async IAsyncEnumerable<AgentStreamEvent> StreamWithToolsAsync(
+        IReadOnlyList<ChatMessage> history,
+        string system,
+        IReadOnlyList<AgentToolDefinition> tools,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        using var req = CreateRequest(history, system, tools);
+        var key = ConfigStore.ResolveKey(p);
+        if (key.Length > 0) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+
+        var pendingCalls = new SortedDictionary<int, ToolCallBuilder>();
+        bool terminal = false;
+        await foreach (var data in Providers.PostSse(req, ct))
+        {
+            if (data == "[DONE]")
+            {
+                terminal = true;
+                break;
+            }
+            using var doc = JsonDocument.Parse(data);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
+                throw new InvalidOperationException($"Provider error: {AnsiText.Clean(error.ToString(), false)}");
+            if (!root.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0) continue;
+
+            var choice = choices[0];
+            if (choice.TryGetProperty("delta", out var delta))
+            {
+                if (delta.TryGetProperty("content", out var content) &&
+                    content.ValueKind == JsonValueKind.String && content.GetString() is { Length: > 0 } text)
+                    yield return new AgentStreamEvent(TextDelta: text);
+
+                if (delta.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var toolCall in toolCalls.EnumerateArray())
+                    {
+                        int index = toolCall.TryGetProperty("index", out var indexElement) && indexElement.TryGetInt32(out int value)
+                            ? value
+                            : 0;
+                        if (!pendingCalls.TryGetValue(index, out var builder))
+                        {
+                            builder = new ToolCallBuilder(index);
+                            pendingCalls[index] = builder;
+                        }
+                        if (toolCall.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
+                            builder.Id = id.GetString() ?? builder.Id;
+                        if (toolCall.TryGetProperty("function", out var function))
+                        {
+                            if (function.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String)
+                                builder.Name = name.GetString() ?? builder.Name;
+                            if (function.TryGetProperty("arguments", out var arguments))
+                            {
+                                if (arguments.ValueKind != JsonValueKind.String)
+                                    throw new InvalidOperationException("Provider returned non-string tool arguments.");
+                                builder.ArgumentsSpecified = true;
+                                builder.Arguments.Append(arguments.GetString());
+                            }
+                        }
+                    }
+                }
+            }
+            if (choice.TryGetProperty("finish_reason", out var finish) && finish.ValueKind == JsonValueKind.String)
+            {
+                string reason = finish.GetString() ?? "";
+                if (reason is "error" or "content_filter")
+                    throw new InvalidOperationException($"The provider ended the response with '{reason}'.");
+                if (reason is "length" or "max_tokens")
+                {
+                    if (pendingCalls.Count > 0)
+                        throw new InvalidOperationException("The provider ended a tool call because the response length limit was reached.");
+                    terminal = true;
+                }
+                else if (reason is "tool_calls" or "function_call")
+                {
+                    terminal = true;
+                }
+                else if (reason is "stop" or "end_turn" or "stop_sequence")
+                {
+                    if (pendingCalls.Count > 0)
+                        throw new InvalidOperationException("The provider finished a response with tool calls but no tool-call finish reason.");
+                    terminal = true;
+                }
+                else throw new InvalidOperationException($"The provider returned an unknown finish reason '{reason}'.");
+            }
+        }
+
+        if (pendingCalls.Count > 0 && !terminal)
+            throw new InvalidOperationException("The provider stream ended before the tool call was complete.");
+        // Do not expose or execute calls if the stream failed: the exception above prevents this event.
+        var completed = pendingCalls.Values.Select(x => x.ToCall()).ToArray();
+        if (completed.Length > 0) yield return new AgentStreamEvent(ToolCalls: completed);
+    }
+
+    HttpRequestMessage CreateRequest(
+        IReadOnlyList<ChatMessage> history,
+        string system,
+        IReadOnlyList<AgentToolDefinition> tools)
+    {
+        return new HttpRequestMessage(HttpMethod.Post, p.BaseUrl.TrimEnd('/') + "/chat/completions")
         {
             Content = Providers.Json(w =>
             {
@@ -153,25 +280,81 @@ sealed class OpenAiCompatProvider(ProviderConfig p) : IChatProvider
                 if (p.MaxTokens.HasValue) w.WriteNumber("max_tokens", p.MaxTokens.Value);
                 w.WriteStartArray("messages");
                 w.WriteStartObject(); w.WriteString("role", "system"); w.WriteString("content", system); w.WriteEndObject();
-                foreach (var m in history)
-                {
-                    w.WriteStartObject(); w.WriteString("role", m.Role); w.WriteString("content", m.Content); w.WriteEndObject();
-                }
+                foreach (var message in history) WriteMessage(w, message);
                 w.WriteEndArray();
+                if (tools.Count > 0)
+                {
+                    w.WriteStartArray("tools");
+                    foreach (var tool in tools)
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("type", "function");
+                        w.WriteStartObject("function");
+                        w.WriteString("name", tool.Name);
+                        w.WriteString("description", tool.Description);
+                        w.WritePropertyName("parameters");
+                        w.WriteRawValue(tool.ParametersJson);
+                        w.WriteEndObject();
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
+                    w.WriteString("tool_choice", "auto");
+                }
                 w.WriteEndObject();
             })
         };
-        var key = ConfigStore.ResolveKey(p);
-        if (key.Length > 0) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+    }
 
-        await foreach (var data in Providers.PostSse(req, ct))
+    static void WriteMessage(Utf8JsonWriter writer, ChatMessage message)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("role", message.Role);
+        if (message.Role == "tool")
         {
-            if (data == "[DONE]") yield break;
-            using var doc = JsonDocument.Parse(data);
-            if (doc.RootElement.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0
-                && choices[0].TryGetProperty("delta", out var delta)
-                && delta.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String)
-                yield return c.GetString()!;
+            writer.WriteString("tool_call_id", message.ToolCallId ?? "");
+            writer.WriteString("content", message.Content);
+            writer.WriteEndObject();
+            return;
+        }
+        if (message.ToolCalls is { Count: > 0 })
+        {
+            if (message.Content.Length > 0) writer.WriteString("content", message.Content);
+            else writer.WriteNull("content");
+            writer.WriteStartArray("tool_calls");
+            foreach (var call in message.ToolCalls)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("id", call.Id);
+                writer.WriteString("type", "function");
+                writer.WriteStartObject("function");
+                writer.WriteString("name", call.Name);
+                writer.WriteString("arguments", call.ArgumentsJson);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+        }
+        else writer.WriteString("content", message.Content);
+        writer.WriteEndObject();
+    }
+
+    sealed class ToolCallBuilder(int index)
+    {
+        public int Index { get; } = index;
+        public string Id { get; set; } = $"call_{index + 1}";
+        public string Name { get; set; } = "";
+        public StringBuilder Arguments { get; } = new();
+        public bool ArgumentsSpecified { get; set; }
+
+        public AgentToolCall ToCall()
+        {
+            if (string.IsNullOrWhiteSpace(Name)) throw new InvalidOperationException("Provider returned a tool call without a name.");
+            if (Arguments.Length == 0 && ArgumentsSpecified)
+                throw new InvalidOperationException($"Provider returned empty arguments for '{Name}'.");
+            string json = Arguments.Length == 0 ? "{}" : Arguments.ToString();
+            try { using var doc = JsonDocument.Parse(json); }
+            catch (JsonException) { throw new InvalidOperationException($"Provider returned invalid JSON arguments for '{Name}'."); }
+            return new AgentToolCall(Id, Name, json);
         }
     }
 }

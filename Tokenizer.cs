@@ -24,6 +24,10 @@ public static class Tokenizer
         {
             // ~4 tokens per message overhead (role, formatting, etc.)
             total += 4 + Estimate(m.Content);
+            if (!string.IsNullOrEmpty(m.ToolCallId)) total += Estimate(m.ToolCallId);
+            if (m.ToolCalls is null) continue;
+            foreach (var call in m.ToolCalls)
+                total += 4 + Estimate(call.Id) + Estimate(call.Name) + Estimate(call.ArgumentsJson);
         }
         return total;
     }
@@ -31,8 +35,9 @@ public static class Tokenizer
     /// <summary>Truncate text to max chars with ellipsis.</summary>
     public static string Truncate(string text, int max)
     {
-        if (string.IsNullOrEmpty(text)) return "";
+        if (string.IsNullOrEmpty(text) || max <= 0) return "";
         if (text.Length <= max) return text;
+        if (max <= 3) return new string('.', max);
         return text[..(max - 3)] + "...";
     }
 

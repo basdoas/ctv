@@ -88,10 +88,10 @@ public static class FileAttachment
 
             anyFile = true;
 
-            // Gate: use the generic "file:read" key so one approval covers all reads.
+            // Each file gets its own approval; one read never authorizes another.
             var outcome = SafetyGate.RequestApproval(
-                SafetyGate.FileReadKey,
-                $"Read file: {fullPath}",
+                SafetyGate.FileReadPathKey(resolvedPath),
+                $"Read file: {resolvedPath}",
                 cfg);
 
             if (outcome == PermissionOutcome.Deny) return null;

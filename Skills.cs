@@ -104,8 +104,7 @@ public static class Skills
         try
         {
             Directory.CreateDirectory(Dir);
-            var safeName = string.Concat(name.Trim().Select(ch =>
-                Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch));
+            var safeName = SessionName.Validate(name.Trim());
             var dest = Path.Combine(Dir, safeName + ".md");
             File.Copy(sourceFile, dest, overwrite: true);
             Platform.SetOwnerReadWrite(dest);
@@ -120,10 +119,17 @@ public static class Skills
     public static bool Remove(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return false;
-        var path = Path.Combine(Dir, name.Trim() + ".md");
-        if (!File.Exists(path)) return false;
-        File.Delete(path);
-        return true;
+        try
+        {
+            var path = Path.Combine(Dir, SessionName.Validate(name.Trim()) + ".md");
+            if (!File.Exists(path)) return false;
+            File.Delete(path);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static void Clear()

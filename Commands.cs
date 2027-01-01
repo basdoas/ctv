@@ -911,6 +911,7 @@ public static class Commands
 
     // ── settings & preferences ──────────────────────────────────────────────────────────────────
     static string StepsText(int steps) => steps <= 0 ? "off (unlimited)" : steps.ToString();
+    static string ToolCallsText(int count) => count <= 0 ? "off (unlimited)" : count.ToString();
 
     /// <summary>The /settings menu: stays open after every change so several things can be adjusted in one go.</summary>
     static void ShowSettings(AppConfig cfg)
@@ -931,6 +932,7 @@ public static class Commands
                 new("Model", active?.Model ?? "-", "Browse models across ALL your logged-in accounts, or type a model name."),
                 new("Theme", cfg.Theme, "Colors of the banner, borders and accents. You can preview a theme before keeping it."),
                 new("Max agent steps", StepsText(cfg.MaxSteps), "How many tool rounds the agent may run for one message before it pauses and waits for you. The agent is told this number and its progress. Default: 8."),
+                new("Max tool calls", ToolCallsText(cfg.MaxToolCallsPerTurn), "Maximum individual tool calls allowed in one model response. Calls beyond this budget are not executed. Default: 32."),
                 new("Temperature", FormatTemp(cfg), "Sampling randomness (0.0-2.0). Lower = more deterministic. Higher = more creative."),
                 new("Top P", FormatTopP(cfg), "Nucleus sampling (0.0-1.0). Limits token selection to top probability mass."),
                 new("Max tokens", FormatMaxTokens(cfg), "Maximum tokens to generate per response."),
@@ -1019,6 +1021,10 @@ public static class Commands
                 SetMaxSteps(cfg);
                 break;
 
+            case "Max tool calls":
+                SetMaxToolCalls(cfg);
+                break;
+
             case "Auto-approve":
                 {
                     if (cfg.AutoApprove)
@@ -1062,13 +1068,14 @@ public static class Commands
 
             case "Reset preferences":
                 {
-                    var sure = Ui.Choose("Reset theme, step limit and system prompt to their defaults?",
+                    var sure = Ui.Choose("Reset theme, agent limits and system prompt to their defaults?",
                         new[] { "No, keep my settings", "Yes, reset" });
                     if (sure.StartsWith("Yes", StringComparison.Ordinal))
                     {
                         var defaults = new AppConfig();
                         cfg.Theme = defaults.Theme;
                         cfg.MaxSteps = defaults.MaxSteps;
+                        cfg.MaxToolCallsPerTurn = defaults.MaxToolCallsPerTurn;
                         cfg.SystemPrompt = defaults.SystemPrompt;
                         ConfigStore.Save(cfg);
                         VibeScreen.RedrawScreen(cfg);
@@ -1113,6 +1120,36 @@ public static class Commands
         cfg.MaxSteps = value;
         ConfigStore.Save(cfg);
         VibeScreen.Flash(value == 0 ? "Step limit is off" : $"Step limit: {value} per message");
+    }
+
+    static void SetMaxToolCalls(AppConfig cfg)
+    {
+        const string off = "Off (no limit)";
+        const string custom = "Custom number…";
+        string current = ToolCallsText(cfg.MaxToolCallsPerTurn);
+        var choice = Ui.Choose($"Max tool calls per model response (now: {current})",
+            new[] { "16", "32 (default)", "64", off, custom });
+
+        int value;
+        if (choice == off) value = 0;
+        else if (choice == custom)
+        {
+            while (true)
+            {
+                var text = Ui.Ask("Max tool calls (1-1000, or 0 for no limit)", cfg.MaxToolCallsPerTurn.ToString());
+                if (int.TryParse(text, out var n) && n >= 0 && n <= 1000)
+                {
+                    value = n;
+                    break;
+                }
+                VibeScreen.Flash("Enter a whole number from 0 to 1000");
+            }
+        }
+        else value = int.Parse(choice.Split(' ')[0]);
+
+        cfg.MaxToolCallsPerTurn = value;
+        ConfigStore.Save(cfg);
+        VibeScreen.Flash(value == 0 ? "Per-response tool-call limit is off" : $"Tool-call limit: {value} per response");
     }
 
     // ── model parameter formatting helpers ───────────────────────────────

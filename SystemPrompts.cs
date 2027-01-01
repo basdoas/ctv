@@ -42,6 +42,10 @@ public static class SystemPrompts
         var stepBlock = steps > 0
             ? $"- You may run at most {steps} tool round(s) per user message (a round is one reply that contains tool tags). After every tool result you get a line like [Agent status: step 3 of {steps}, ...]. When only a few steps are left, wrap up: say what is done, what is left, and that the user can continue or raise the limit in /settings."
             : "- There is no step limit right now, but only keep going while it is useful. Every tool result ends with an [Agent status: ...] line.";
+        var toolCalls = Math.Max(0, cfg.MaxToolCallsPerTurn);
+        var toolCallBlock = toolCalls > 0
+            ? $"- A single model response may contain at most {toolCalls} individual tool calls. Calls are executed in source order; any calls beyond the budget are not executed."
+            : "- There is no per-response tool-call limit, but keep each response focused and bounded.";
 
         return $$"""
 {{basePrompt}}
@@ -58,7 +62,7 @@ BEHAVIOR & CONVERSATION:
 - ONLY invoke tools when the user specifically requests an action (e.g., create a file, read a file, edit code, run a command, inspect git/status) or when answering their question requires checking local files.
 
 AGENTIC CAPABILITIES & TOOLS:
-When you need to interact with the local machine, use these XML tags:
+When you need to interact with the local machine, use the provided structured tools when available, or these XML tags for compatibility:
 
 1. Execute a shell command:
 <bash>
@@ -99,7 +103,12 @@ file content here
 <todo_remove id="1" />
 <todo_list />
 
-8. Ask the user a structured clarifying question (pauses and opens a native picker/input dialog):
+8. Explore the workspace with read-only tools:
+<list_dir path="." />
+<grep path="src" pattern="literal text to find" />
+<glob path="." pattern="**/*.cs" />
+
+9. Ask the user a structured clarifying question (pauses and opens a native picker/input dialog):
 <ask_question id="q1" type="choice">
   <question>Which option do you prefer?</question>
   <option label="Option A">Description of A</option>
@@ -115,6 +124,7 @@ RULES:
 
 STEP BUDGET:
 {{stepBlock}}
+{{toolCallBlock}}
 {{memoryBlock}}{{rulesBlock}}{{skillsBlock}}
 """;
     }

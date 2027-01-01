@@ -17,7 +17,7 @@ public static class Sessions
         }
     }
 
-    public static string PathFor(string name) => Path.Combine(Dir, name + ".json");
+    public static string PathFor(string name) => Path.Combine(Dir, SessionName.Validate(name) + ".json");
 
     public static void Save(string name, List<ChatMessage> history)
     {

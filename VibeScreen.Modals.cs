@@ -43,7 +43,7 @@ public static partial class VibeScreen
                 SafetyGate.AllowForSession(actionKey);
                 return PermissionOutcome.Allow;
             case 3:
-                if (!cfg.AllowedActions.Contains(actionKey, StringComparer.OrdinalIgnoreCase))
+                if (!cfg.AllowedActions.Contains(actionKey, StringComparer.Ordinal))
                 {
                     cfg.AllowedActions.Add(actionKey);
                     ConfigStore.Save(cfg);
@@ -531,7 +531,7 @@ public static partial class VibeScreen
 
         readonly string _label;
         readonly long _openedAt = Environment.TickCount64;
-        int _sel;
+        int _sel = Options.Length - 1; // default to Deny, never Allow
 
         public int Choice = 5;
 
@@ -557,6 +557,7 @@ public static partial class VibeScreen
                     return true;
             }
 
+            if (Environment.TickCount64 - _openedAt < 250) return false; // ignore queued acceptance keys
             if (k.KeyChar >= '1' && k.KeyChar <= '5') { Choice = k.KeyChar - '0'; return true; }
             if (k.KeyChar is 'y' or 'Y') { Choice = 1; return true; }
             if (k.KeyChar is 'n' or 'N') { Choice = 5; return true; }

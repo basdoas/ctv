@@ -86,13 +86,15 @@ public static class ToolRunner
         cmd = cmd.Trim();
         if (cmd.Length == 0) return (false, -1, "Empty command.");
 
+        var (isDangerous, dangerReason) = SafetyPolicies.CheckShellCommand(cmd);
         var outcome = SafetyGate.RequestApproval(
             SafetyGate.ShellKey(cmd),
-            $"Run shell command: {cmd}",
-            cfg);
+            isDangerous ? $"DANGEROUS: {dangerReason} Command: {cmd}" : $"Run shell command: {cmd}",
+            cfg,
+            forceApproval: isDangerous);
 
         if (outcome == PermissionOutcome.Deny)
-            return (false, -1, "User denied permission to run this command.");
+            return (false, -1, isDangerous ? $"Blocked: {dangerReason}" : "User denied permission to run this command.");
 
         string shell, flag;
         if (OperatingSystem.IsWindows()) { shell = "cmd.exe"; flag = "/c"; }
@@ -132,7 +134,7 @@ public static class ToolRunner
         {
             try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
             AnsiConsole.MarkupLine("[dim](command interrupted)[/]");
-            return (true, -1, "Command interrupted by user.");
+            throw;
         }
         catch (Exception ex)
         {
@@ -170,8 +172,8 @@ public static class ToolRunner
 
             if (line is null) break;
 
-            // Print live to terminal.
-            Console.WriteLine(line);
+            // Print live to terminal without allowing child output to inject ANSI/OSC controls.
+            Console.WriteLine(AnsiText.Clean(line, keepNewlines: false));
 
             lock (buf)
             {

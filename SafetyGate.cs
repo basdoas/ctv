@@ -19,33 +19,39 @@ public static class SafetyGate
 {
     // In-memory, cleared on /clear or process exit.
     static readonly HashSet<string> _sessionAllowed =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(StringComparer.Ordinal);
     static readonly HashSet<string> _turnAllowed =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(StringComparer.Ordinal);
     static bool _sessionAllowAll;
 
     // ── Action key helpers ─────────────────────────────────────────────────
-    /// <summary>Key used for any file-read action (not path-specific).</summary>
-    public const string FileReadKey  = "file:read";
+    /// <summary>Legacy key retained for reading old configuration files.</summary>
+    public const string FileReadKey = "file:read";
+    /// <summary>Key for a specific canonical file path.</summary>
+    public static string FileReadPathKey(string fullPath) => $"file:read:{fullPath}";
     /// <summary>Key for a specific shell command string.</summary>
     public static string ShellKey(string cmd) => $"shell:{cmd}";
 
     // ── Main entry point ──────────────────────────────────────────────────
     /// <param name="action">Normalised key string stored in the allow-list.</param>
     /// <param name="label">Human-readable description shown in the prompt.</param>
+    /// <param name="forceApproval">Require a fresh decision even when auto-approve or an allow-list entry exists.</param>
     public static PermissionOutcome RequestApproval(
-        string action, string label, AppConfig cfg)
+        string action, string label, AppConfig cfg, bool forceApproval = false)
     {
-        // Fast-path checks (no UI).
-        if (cfg.AutoApprove || _sessionAllowAll) return PermissionOutcome.Allow;
-        if (cfg.AllowedActions.Contains(action, StringComparer.OrdinalIgnoreCase))
-            return PermissionOutcome.Allow;
-        if (_sessionAllowed.Contains(action) || _turnAllowed.Contains(action))
-            return PermissionOutcome.Allow;
+        // Fast-path checks (no UI). Dangerous operations opt out of these paths.
+        if (!forceApproval)
+        {
+            if (cfg.AutoApprove || _sessionAllowAll) return PermissionOutcome.Allow;
+            if (cfg.AllowedActions.Contains(action, StringComparer.Ordinal))
+                return PermissionOutcome.Allow;
+            if (_sessionAllowed.Contains(action) || _turnAllowed.Contains(action))
+                return PermissionOutcome.Allow;
+        }
 
         if (Console.IsInputRedirected)
         {
-            // Non-interactive fallback
+            // Non-interactive fallback: never approve implicitly.
             return PermissionOutcome.Deny;
         }
 

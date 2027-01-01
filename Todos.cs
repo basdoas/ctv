@@ -24,7 +24,7 @@ public static class Todos
         }
     }
 
-    public static string PathFor(string name) => Path.Combine(Dir, name + ".json");
+    public static string PathFor(string name) => Path.Combine(Dir, SessionName.Validate(name) + ".json");
 
     /// <summary>Current session's todo list (loaded/saved with "current").</summary>
     public static List<TodoItem> Current { get; private set; } = new();

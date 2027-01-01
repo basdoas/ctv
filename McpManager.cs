@@ -19,6 +19,17 @@ public static class McpManager
     {
         foreach (var server in Servers(cfg))
         {
+            var outcome = SafetyGate.RequestApproval(
+                $"mcp:start:{server.Name}",
+                $"Start MCP server '{server.Name}' ({server.Command})",
+                cfg,
+                forceApproval: true);
+            if (outcome == PermissionOutcome.Deny)
+            {
+                AnsiConsole.MarkupLine($"[yellow]MCP '{Markup.Escape(server.Name)}' startup denied.[/]");
+                continue;
+            }
+
             try
             {
                 var client = new McpClient(server);
