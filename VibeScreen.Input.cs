@@ -6,6 +6,30 @@ using System.Text.RegularExpressions;
 
 namespace Ctv;
 
+/// <summary>Small, testable draft store used when a composer shortcut opens a command.</summary>
+internal sealed class ComposerDraftState
+{
+    string? _text;
+    int _cursor;
+
+    public void Save(TextBuffer buffer)
+    {
+        _text = buffer.Text;
+        _cursor = buffer.Cursor;
+    }
+
+    public bool TryRestore(TextBuffer buffer)
+    {
+        if (_text is null) return false;
+        buffer.Set(_text);
+        buffer.SetCursor(_cursor);
+        _text = null;
+        return true;
+    }
+
+    public void Clear() => _text = null;
+}
+
 public static partial class VibeScreen
 {
     readonly record struct KeyEvent(ConsoleKeyInfo Key, long Stamp);
@@ -14,6 +38,7 @@ public static partial class VibeScreen
     static readonly ConcurrentQueue<object> EventQueue = new();
     static readonly SemaphoreSlim EventSignal = new(0);
     static readonly List<string> InputHistory = new();
+    static readonly ComposerDraftState ComposerDraft = new();
     static readonly Regex MouseRegex = new(@"\x1b\[<(\d+);(\d+);(\d+)", RegexOptions.Compiled);
     static readonly Regex X10MouseRegex = new(@"\x1b\[M(.)(.)(.)", RegexOptions.Compiled);
     static volatile bool _ctrlCSignal;
@@ -144,7 +169,7 @@ public static partial class VibeScreen
         lock (Gate)
         {
             _cfg = cfg;
-            _composer.Clear();
+            if (!ComposerDraft.TryRestore(_composer)) _composer.Clear();
             _composerScroll = 0;
             _composerActive = true;
             _dirty = true;
@@ -178,7 +203,13 @@ public static partial class VibeScreen
 
                 if (ev is MouseEvent mouse)
                 {
-                    if (mouse.WheelUp) ScrollLines(-3);
+                    if (mouse.Pressed && mouse.Button == 0 && TryPickCompletion(mouse.X, mouse.Y))
+                    {
+                        tabMatches = null;
+                        tabIdx = -1;
+                        DrawNow();
+                    }
+                    else if (mouse.WheelUp) ScrollLines(-3);
                     else if (mouse.WheelDown) ScrollLines(3);
                     continue;
                 }
@@ -297,9 +328,11 @@ public static partial class VibeScreen
                         continue;
 
                     case ConsoleKey.K when ctrl:
+                        lock (Gate) ComposerDraft.Save(_composer);
                         return "/model";
 
                     case ConsoleKey.O when ctrl:
+                        lock (Gate) ComposerDraft.Save(_composer);
                         return "/settings";
 
                     case ConsoleKey.Escape:
@@ -332,6 +365,34 @@ public static partial class VibeScreen
                 _composerActive = false;
                 _dirty = true;
             }
+        }
+    }
+
+    internal static int? CompletionPopupIndexAt(int x, int y, int left, int top, int width, int rows, int start, int count)
+    {
+        if (x < left || x >= left + width || y <= top || y > top + rows) return null;
+        int index = start + (y - (top + 1));
+        return index >= 0 && index < count ? index : null;
+    }
+
+    static bool TryPickCompletion(int x, int y)
+    {
+        lock (Gate)
+        {
+            if (!_completionPopupVisible) return false;
+            int? index = CompletionPopupIndexAt(
+                x, y, _completionPopupLeft, _completionPopupTop, _completionPopupWidth,
+                _completionPopupRows, _completionPopupStart, _completionPopupItems.Count);
+            if (index is not { } i) return false;
+
+            var (matches, start, length) = BuildCompletions(_composer.Text, _composer.Cursor);
+            if (matches is null) return false;
+            string pick = _completionPopupItems[i];
+            if (!matches.Contains(pick, StringComparer.OrdinalIgnoreCase)) return false;
+            _composer.Replace(start, length, pick);
+            _activeTabPick = pick;
+            _dirty = true;
+            return true;
         }
     }
 

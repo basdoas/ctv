@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace Ctv;
@@ -18,7 +19,7 @@ public sealed class TextBuffer
     public void Set(string s)
     {
         _sb.Clear();
-        _sb.Append(s);
+        _sb.Append(Sanitize(s));
         Cursor = _sb.Length;
     }
 
@@ -28,12 +29,32 @@ public sealed class TextBuffer
         Cursor = 0;
     }
 
-    public void SetCursor(int index) => Cursor = Math.Clamp(index, 0, _sb.Length);
+    public void SetCursor(int index)
+    {
+        index = Math.Clamp(index, 0, _sb.Length);
+        if (index == _sb.Length)
+        {
+            Cursor = index;
+            return;
+        }
+
+        // Never leave the cursor between a base character and its combining marks.
+        Cursor = index;
+        foreach (int start in StringInfo.ParseCombiningCharacters(_sb.ToString()))
+        {
+            if (start > index) break;
+            Cursor = start;
+        }
+    }
+
+    static string Sanitize(string s) => AnsiText.Clean(AnsiText.Strip(s), keepNewlines: true);
 
     public void Insert(string s)
     {
         if (s.Length == 0) return;
         s = s.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\t", "    ");
+        s = Sanitize(s);
+        if (s.Length == 0) return;
         _sb.Insert(Cursor, s);
         Cursor += s.Length;
     }
@@ -43,6 +64,7 @@ public sealed class TextBuffer
     {
         start = Math.Clamp(start, 0, _sb.Length);
         length = Math.Clamp(length, 0, _sb.Length - start);
+        replacement = Sanitize(replacement);
         _sb.Remove(start, length);
         _sb.Insert(start, replacement);
         Cursor = start + replacement.Length;
@@ -52,16 +74,23 @@ public sealed class TextBuffer
     int PrevIndex(int i)
     {
         if (i <= 0) return 0;
-        i--;
-        if (i > 0 && char.IsLowSurrogate(_sb[i]) && char.IsHighSurrogate(_sb[i - 1])) i--;
-        return i;
+        // Move by Unicode text elements, not UTF-16 code units. This keeps combining
+        // marks and emoji attached to the base character while editing.
+        int previous = 0;
+        foreach (int start in StringInfo.ParseCombiningCharacters(_sb.ToString()))
+        {
+            if (start >= i) break;
+            previous = start;
+        }
+        return previous;
     }
 
     int NextIndex(int i)
     {
         if (i >= _sb.Length) return _sb.Length;
-        if (char.IsHighSurrogate(_sb[i]) && i + 1 < _sb.Length && char.IsLowSurrogate(_sb[i + 1])) return i + 2;
-        return i + 1;
+        foreach (int start in StringInfo.ParseCombiningCharacters(_sb.ToString()))
+            if (start > i) return start;
+        return _sb.Length;
     }
 
     public void Backspace()
@@ -81,15 +110,15 @@ public sealed class TextBuffer
 
     int WordStart(int p)
     {
-        while (p > 0 && char.IsWhiteSpace(_sb[p - 1])) p--;
-        while (p > 0 && !char.IsWhiteSpace(_sb[p - 1])) p--;
+        while (p > 0 && char.IsWhiteSpace(_sb[PrevIndex(p)])) p = PrevIndex(p);
+        while (p > 0 && !char.IsWhiteSpace(_sb[PrevIndex(p)])) p = PrevIndex(p);
         return p;
     }
 
     int WordEnd(int p)
     {
-        while (p < _sb.Length && char.IsWhiteSpace(_sb[p])) p++;
-        while (p < _sb.Length && !char.IsWhiteSpace(_sb[p])) p++;
+        while (p < _sb.Length && char.IsWhiteSpace(_sb[p])) p = NextIndex(p);
+        while (p < _sb.Length && !char.IsWhiteSpace(_sb[p])) p = NextIndex(p);
         return p;
     }
 

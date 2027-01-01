@@ -316,7 +316,8 @@ public static partial class VibeScreen
             case "assistant":
                 if (e.Text.Length == 0) break; // nothing to show yet; the prompt box shows the spinner
                 lines.Add("");
-                string modelTag = e.Meta.Length > 0 ? $" {Dim}· {e.Meta}{Reset}" : "";
+                string meta = AnsiText.Clean(AnsiText.Strip(e.Meta), false);
+            string modelTag = meta.Length > 0 ? $" {Dim}· {meta}{Reset}" : "";
                 string liveTag = e.Live ? $"  {Yellow}●{Reset}" : $"  {Dim}{e.Time}{Reset}";
                 lines.Add($"  {accent}{Bold}✦ ctv{Reset}{modelTag}{liveTag}");
                 RenderAssistantBody(lines, e.Text, e.Live, cw, accent, accent2);
@@ -622,7 +623,25 @@ public static partial class VibeScreen
             parsed.Add((isSep, cells));
         }
 
-        if (cols == 0 || parsed.Count == 0) return;
+        if (cols == 0 || parsed.Count == 0 || cw <= 0) return;
+
+        // A box-drawn table needs two spaces of indent, two outer borders,
+        // one border per column, and two spaces around each cell. If there is
+        // not enough room for readable columns, fall back to wrapped rows.
+        int overhead = 3 * cols + 3;
+        int maxCellTotal = cw - overhead;
+        if (maxCellTotal < cols * 3)
+        {
+            int indent = Math.Min(2, Math.Max(0, cw - 1));
+            int wrapWidth = Math.Max(1, cw - indent);
+            for (int i = 0; i < rawRows.Count; i++)
+            {
+                if (parsed[i].IsSep) continue;
+                foreach (string wrapped in AnsiText.Wrap(Inline(rawRows[i], accent2), wrapWidth))
+                    lines.Add(new string(' ', indent) + wrapped);
+            }
+            return;
+        }
 
         var widths = new int[cols];
         foreach (var (isSep, cells) in parsed)
@@ -634,14 +653,13 @@ public static partial class VibeScreen
         for (int c = 0; c < cols; c++)
             widths[c] = Math.Max(3, widths[c]);
 
-        // Shrink widest columns proportionally if table exceeds available terminal width
-        int maxTotal = Math.Max(cols * 4, cw - 4 - (3 * cols + 1));
-        while (widths.Sum() > maxTotal)
+        // Shrink the widest columns until the complete table fits, including borders.
+        while (widths.Sum() > maxCellTotal)
         {
             int widestIdx = 0;
             for (int c = 1; c < cols; c++)
                 if (widths[c] > widths[widestIdx]) widestIdx = c;
-            if (widths[widestIdx] <= 4) break;
+            if (widths[widestIdx] <= 3) break;
             widths[widestIdx]--;
         }
 

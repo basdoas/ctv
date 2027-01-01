@@ -38,6 +38,6 @@ public class UpdaterTests
     [Fact]
     public void CurrentVersion_MatchesCsproj()
     {
-        Assert.Equal(new Version(0, 11, 0), Updater.CurrentVersion);
+        Assert.Equal(new Version(0, 12, 0), Updater.CurrentVersion);
     }
 }

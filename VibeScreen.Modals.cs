@@ -146,21 +146,29 @@ public static partial class VibeScreen
 
         protected static void Top(StringBuilder sb, int row, int col, int boxW, string title, string border)
         {
-            string t = AnsiText.Truncate(title, Math.Max(1, boxW - 6));
+            string plainTitle = AnsiText.Clean(AnsiText.Strip(title), false);
+            string t = AnsiText.Truncate(plainTitle, Math.Max(1, boxW - 6));
             int dashes = Math.Max(1, boxW - 5 - AnsiText.Width(t));
             sb.Append($"\x1b[{row};{col}H{border}╭─ {Bold}{t}{Reset}{border} {new string('─', dashes)}╮{Reset}");
         }
 
         protected static void Line(StringBuilder sb, int row, int col, int boxW, string styled, string border, string? rightEdge = null)
         {
-            int innerW = boxW - 4;
+            int innerW = Math.Max(1, boxW - 4);
             int w = AnsiText.VisibleWidth(styled);
+            if (w > innerW)
+            {
+                // Long labels must not paint over the border. Preserve styling
+                // when possible, but fall back to plain text for a hard overflow.
+                styled = AnsiText.Truncate(AnsiText.Clean(AnsiText.Strip(styled), false), innerW);
+                w = AnsiText.Width(styled);
+            }
             string edge = rightEdge ?? $"{border}│{Reset}";
             sb.Append($"\x1b[{row};{col}H{border}│{Reset} {styled}{new string(' ', Math.Max(0, innerW - w))} {edge}");
         }
 
         protected static void Bottom(StringBuilder sb, int row, int col, int boxW, string border) =>
-            sb.Append($"\x1b[{row};{col}H{border}╰{new string('─', boxW - 2)}╯{Reset}");
+            sb.Append($"\x1b[{row};{col}H{border}╰{new string('─', Math.Max(0, boxW - 2))}╯{Reset}");
 
         protected static void Shadow(StringBuilder sb, int row0, int col0, int boxW, int boxH, int W, int H)
         {
@@ -338,7 +346,8 @@ public static partial class VibeScreen
                 }
                 else
                 {
-                    string highlighted = query.Length > 0 ? HighlightSubstr(plainItem, query, accent) : plainItem;
+                    string displayItem = AnsiText.Clean(AnsiText.Strip(_all[_idx[ix]]), false);
+                string highlighted = query.Length > 0 ? HighlightSubstr(displayItem, query, accent) : displayItem;
                     Line(sb, r++, col0, boxW, $"  {highlighted}", accent, rightEdge);
                 }
             }
@@ -393,10 +402,11 @@ public static partial class VibeScreen
         public override void Render(StringBuilder sb, int W, int H, string accent)
         {
             CursorRow = 0;
-            int labelW = _items.Max(i => AnsiText.Width(i.Label));
+            int labelW = Math.Min(_items.Max(i => AnsiText.Width(i.Label)), Math.Max(8, (W - 4) / 2));
             int valueW = Math.Min(34, _items.Max(i => AnsiText.Width(i.Value)));
             int boxW = Math.Clamp(labelW + valueW + 14, 56, Math.Max(56, Math.Min(W - 4, 92)));
             int innerW = boxW - 4;
+            labelW = Math.Min(labelW, Math.Max(8, innerW - 12));
             int vis = Math.Max(3, Math.Min(_items.Count, H - 13));
             if (_sel < _top) _top = _sel;
             if (_sel >= _top + vis) _top = _sel - vis + 1;
@@ -409,7 +419,7 @@ public static partial class VibeScreen
 
             Top(sb, r++, col0, boxW, _title, accent);
 
-            int valueAvail = Math.Max(4, innerW - 2 - labelW - 2);
+            int valueAvail = Math.Max(1, innerW - labelW - 6);
             for (int i = 0; i < vis; i++)
             {
                 int ix = _top + i;
@@ -420,8 +430,11 @@ public static partial class VibeScreen
                 }
 
                 var it = _items[ix];
-                string label = it.Label.PadRight(labelW);
-                string value = AnsiText.Truncate(it.Value, valueAvail);
+                string plainLabel = AnsiText.Clean(AnsiText.Strip(it.Label), false);
+                string label = AnsiText.Truncate(plainLabel, labelW);
+                label += new string(' ', Math.Max(0, labelW - AnsiText.Width(label)));
+                string plainValue = AnsiText.Clean(AnsiText.Strip(it.Value), false);
+                string value = AnsiText.Truncate(plainValue, valueAvail);
                 Line(sb, r++, col0, boxW,
                     ix == _sel
                         ? $"{accent}▸ {Bold}{label}{Reset}  {accent}{value}{Reset}"

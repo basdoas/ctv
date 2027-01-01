@@ -63,6 +63,11 @@ public static partial class VibeScreen
     static List<(int Start, int Len)> _rows = new() { (0, 0) };
     static string _activeTabPick = "";
 
+    static bool _completionPopupVisible;
+    static int _completionPopupTop, _completionPopupLeft, _completionPopupWidth;
+    static int _completionPopupStart, _completionPopupRows;
+    static List<string> _completionPopupItems = new();
+
     static string _gradKey = "";
     static string _gradLine = "";
     static string _branch = "";
@@ -308,8 +313,15 @@ public static partial class VibeScreen
         if (!_alt || cfg is null) return;
         _dirty = false;
 
-        int W = Math.Max(40, SafeW());
-        int H = Math.Max(12, SafeH());
+        int W = Math.Max(1, SafeW());
+        int H = Math.Max(1, SafeH());
+        _completionPopupVisible = false;
+        _completionPopupItems.Clear();
+        if (W < 60 || H < 16)
+        {
+            DrawCompactLocked(cfg, W, H);
+            return;
+        }
         var theme = Ui.Get(cfg);
         string accent = Fg(theme.From);
         string accent2 = Fg(theme.To);
@@ -326,9 +338,12 @@ public static partial class VibeScreen
         var active = cfg.Active();
         string acctBadge = active is null ? "" : (cfg.Providers.Count > 1 ? $"{active.Name} · " : "");
         string model = active is null ? "no account (/login)" : (string.IsNullOrEmpty(active.Model) ? active.Name : active.Model);
-        string branch = CachedBranch();
+        acctBadge = AnsiText.Clean(AnsiText.Strip(acctBadge), false);
+        model = AnsiText.Clean(AnsiText.Strip(model), false);
+        string branch = AnsiText.Clean(AnsiText.Strip(CachedBranch()), false);
         string cwd = Path.GetFileName(Directory.GetCurrentDirectory().TrimEnd(Path.DirectorySeparatorChar));
         if (string.IsNullOrEmpty(cwd)) cwd = "/";
+        cwd = AnsiText.Clean(AnsiText.Strip(cwd), false);
 
         string left = " ✦ ctv";
         string leftTail = $" v{Updater.CurrentVersion}";
@@ -508,6 +523,78 @@ public static partial class VibeScreen
         }
     }
 
+    static void DrawCompactLocked(AppConfig cfg, int W, int H)
+    {
+        var sb = new StringBuilder(4 * 1024);
+        sb.Append("\x1b[?2026h\x1b[?25l");
+        if (_forceClear)
+        {
+            sb.Append("\x1b[2J");
+            _forceClear = false;
+        }
+
+        string header = _busy ? $"ctv · {_busyText}" : $"ctv · {cfg.Active()?.Model ?? "no account"}";
+        string composer = _modal is null
+            ? $"❯ {_composer.Text.Replace('\n', ' ')}"
+            : "Dialog open · resize for full view";
+        string footer = _flash.Length > 0
+            ? _flash
+            : _modal is null ? "Enter send · Ctrl+C×2 quit" : "Enter select · Esc cancel";
+
+        var rows = new List<string> { CompactLine(header, W) };
+        if (H == 2)
+        {
+            rows.Add(CompactLine(composer, W));
+        }
+        else if (H >= 3)
+        {
+            int transcriptRows = H - 3;
+            var transcript = new List<string>();
+            foreach (var e in _entries)
+            {
+                string text = e.Kind == "raw" ? string.Join('\n', e.Raw) : e.Text;
+                string prefix = e.Kind switch
+                {
+                    "user" => "You: ",
+                    "assistant" => "ctv: ",
+                    "tool" => "tool: ",
+                    "cmd" => "cmd: ",
+                    _ => "",
+                };
+                foreach (string part in AnsiText.Clean(AnsiText.Strip(text), true).Split('\n'))
+                    if (part.Length > 0) transcript.Add(prefix + part);
+            }
+            int start = Math.Max(0, transcript.Count - transcriptRows);
+            for (int i = 0; i < transcriptRows; i++)
+            {
+                int index = start + i;
+                rows.Add(index < transcript.Count ? CompactLine(transcript[index], W) : "");
+            }
+            rows.Add(CompactLine(composer, W));
+            rows.Add(CompactLine(footer, W));
+        }
+
+        for (int i = 0; i < rows.Count && i < H; i++)
+            sb.Append($"\x1b[{i + 1};1H{rows[i]}\x1b[K");
+        sb.Append("\x1b[?2026l");
+        try
+        {
+            Out.Write(sb.ToString());
+            Out.Flush();
+        }
+        catch (IOException)
+        {
+            // Terminal went away while we were painting.
+        }
+    }
+
+    internal static string CompactLine(string? text, int width)
+    {
+        if (width <= 0) return "";
+        string plain = AnsiText.Clean(AnsiText.Strip(text ?? ""), false);
+        return AnsiText.Truncate(plain, width);
+    }
+
     static void RenderCompletionPopup(StringBuilder sb, int W, int boxTop, string text, int cursor, string accent, string accent2)
     {
         bool isSlash = text.StartsWith('/') && !text.Contains(' ') && !text.Contains('\n');
@@ -562,10 +649,18 @@ public static partial class VibeScreen
         int popH = maxRows + 2;
         int topRow = Math.Max(3, boxTop - popH);
         int col = 3;
+        _completionPopupVisible = true;
+        _completionPopupTop = topRow;
+        _completionPopupLeft = col;
+        _completionPopupWidth = popW;
+        _completionPopupStart = startIdx;
+        _completionPopupRows = maxRows;
+        _completionPopupItems = items.Select(x => x.Item).ToList();
 
         string hdr = isSlash
             ? $" Commands ({items.Count}) · Tab / Shift+Tab "
             : $" Files ({items.Count}) · Tab to insert ";
+        hdr = AnsiText.Truncate(AnsiText.Clean(AnsiText.Strip(hdr), false), Math.Max(1, popW - 5));
         int dashes = Math.Max(1, popW - 3 - AnsiText.Width(hdr));
         sb.Append($"\x1b[{topRow};{col}H{accent2}╭─{Bold}{hdr}{Reset}{accent2}{new string('─', dashes)}╮{Reset}");
 
@@ -574,12 +669,13 @@ public static partial class VibeScreen
         {
             var (item, desc) = items[startIdx + i];
             bool active = (startIdx + i) == selIdx;
-            string leftPart = item.PadRight(cmdColW);
-            if (AnsiText.Width(leftPart) > cmdColW)
-                leftPart = AnsiText.Truncate(item, cmdColW);
+            string plainItem = AnsiText.Clean(AnsiText.Strip(item), false);
+            string leftPart = AnsiText.Truncate(plainItem, cmdColW);
+            leftPart += new string(' ', Math.Max(0, cmdColW - AnsiText.Width(leftPart)));
 
+            string plainDesc = AnsiText.Clean(AnsiText.Strip(desc), false);
             int descAvail = Math.Max(4, innerW - 2 - AnsiText.Width(leftPart));
-            string descPart = AnsiText.Truncate(desc, descAvail);
+            string descPart = AnsiText.Truncate(plainDesc, descAvail);
             int pad = Math.Max(0, innerW - 2 - AnsiText.Width(leftPart) - AnsiText.Width(descPart));
 
             string rowContent = active
@@ -594,7 +690,10 @@ public static partial class VibeScreen
     static string BuildFooter(AppConfig cfg, int W, int H, string text, string accent, string accent2)
     {
         if (_flash.Length > 0)
-            return $"\x1b[{H};1H {Yellow}{Bold}✦{Reset} {Yellow}{AnsiText.Truncate(_flash, W - 5)}{Reset}\x1b[K";
+        {
+            string flash = CompactLine(_flash, Math.Max(1, W - 5));
+            return $"\x1b[{H};1H {Yellow}{Bold}✦{Reset} {Yellow}{flash}{Reset}\x1b[K";
+        }
 
         string plain;
         if (!_follow)
